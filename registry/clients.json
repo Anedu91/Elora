@@ -1,4 +1,5 @@
 [
+  { "id": "personal", "name": "Personal", "surface": null },
   { "id": "gnp", "name": "GNP", "surface": null },
   { "id": "simple-seguros", "name": "Simple Seguros", "surface": "claude-aureum" },
   { "id": "red-enlace", "name": "Red Enlace", "surface": null }
