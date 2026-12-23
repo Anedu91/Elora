@@ -217,6 +217,20 @@ describe("cli", () => {
     expect(readFileSync(events, "utf8")).toBe(originalEvents);
   });
 
+  test("captures a ticket with the fix kind", () => {
+    const captured = cli(["capture", "elora", "x", "--kind", "fix", "--body", "y"]);
+    expect(captured.code).toBe(0);
+    const shown = cli(["show", captured.out.trim()]);
+    expect(shown.code).toBe(0);
+    expect(shown.out).toMatch(/^kind\s+fix$/m);
+  });
+
+  test("refuses an unknown kind on capture", () => {
+    const refused = cli(["capture", "elora", "x", "--kind", "unregistered", "--body", "y"]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("unknown kind");
+  });
+
   test("usage errors exit 2", () => {
     expect(cli(["move", "1"]).code).toBe(2);
     expect(cli(["list", "--status", "nope"]).code).toBe(2);
