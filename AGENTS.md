@@ -7,6 +7,7 @@ Manuel's single entry point to register and follow work across his client projec
 - `bun install` once (dev dependencies only: TypeScript and Bun types).
 - `bun bin/elora.ts <command>`, or `elora <command>` after `bun link` (from this folder). `elora help` lists commands.
 - `elora show <ticket>` reads the ticket; see [what `show` displays](skill/elora/SKILL.md#commands).
+- `elora serve` starts the local, read-only ticket dashboard. Open the printed URL in your browser.
 - To record a verified commit on a ticket, follow the [`elora step` workflow](skill/elora/SKILL.md#record-a-verified-step).
 
 ## Layout

@@ -1,4 +1,4 @@
 #!/usr/bin/env bun
 import { main } from "../src/cli.ts";
 
-process.exit(await main(Bun.argv.slice(2)));
+process.exitCode = await main(Bun.argv.slice(2));
