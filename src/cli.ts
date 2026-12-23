@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
-import { defaultHome, Elora, HUMAN, isStatus, Refused, RUN_KINDS, STATUSES, type Context, type Status, type Ticket } from "./elora.ts";
+import { defaultHome, Elora, HUMAN, isStatus, Refused, RUN_KINDS, statFileCount, STATUSES, type Context, type Status, type Ticket } from "./elora.ts";
+import { mcp } from "./mcp.ts";
 import { serve } from "./serve.ts";
 
 const USAGE = `elora: register and follow work across projects
@@ -9,6 +10,7 @@ Usage:
   elora list [--status <status>] [--project <project>] [--all]
   elora show <ticket>
   elora serve
+  elora mcp
   elora move <ticket> <status> [-m <message>] [--next <text>]
   elora log <ticket> <message> [--status <status>] [--next <text>]
   elora step <ticket> <sha>
@@ -45,6 +47,11 @@ async function run(argv: string[]): Promise<number | void> {
   const [command, ...rest] = argv;
   if (!command || command === "help" || command === "--help" || command === "-h") {
     console.log(USAGE);
+    return;
+  }
+  if (command === "mcp") {
+    expect(rest, []);
+    await mcp(new Elora(defaultHome()));
     return;
   }
   const ctx: Context = { actor: process.env.ELORA_ACTOR || HUMAN, cwd: process.cwd() };
@@ -188,19 +195,6 @@ function expect<const N extends readonly string[]>(positionals: string[], names:
 function parseStatus(value: string): Status {
   if (!isStatus(value)) throw new UsageError(`unknown status ${value}; known: ${STATUSES.join(", ")}`);
   return value;
-}
-
-function statFileCount(stat: string): number {
-  // Count the file rows above the summary using Git's locale-independent separator.
-  const summary = /(?:^|\n) \S[^\n]*\n?$/.exec(stat);
-  let files = 0;
-  for (let end = summary?.index ?? 0; end > 0;) {
-    const start = stat.lastIndexOf("\n", end - 1) + 1;
-    if (stat[start] !== " " || stat.lastIndexOf(" | ", end - 1) < start) break;
-    files++;
-    end = start - 1;
-  }
-  return files;
 }
 
 function printTable(tickets: Ticket[]): void {
