@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Elora, Refused, type Context } from "../src/elora.ts";
@@ -204,8 +204,9 @@ describe("cli", () => {
       return { path, caller, sha, state, step, ran, recorded, refuse };
     };
 
-    test.each(["~/project", "project"])("records a clean commit from outside %s without changing ticket state", (path) => {
+    test.each(["~/project", "project", "~/alias"])("records a clean commit from outside %s without changing ticket state", (path) => {
       const f = fixture(passingCheck, path);
+      if (path === "~/alias") symlinkSync(f.path, join(home, "alias"), "dir");
       writeFileSync(f.ran, "already ignored\n");
       const state = f.state();
       expect(f.step(f.sha.slice(0, 12), "1").code).toBe(0);
@@ -237,10 +238,9 @@ describe("cli", () => {
         `printf '\\nfinal stdout\\n'; printf 'final stderr\\n' >&2`,
       );
       expect(f.step().code).toBe(0);
-      const { outputTail } = f.recorded();
-      expect(Buffer.byteLength(outputTail)).toBeLessThanOrEqual(8192);
-      expect(outputTail).not.toContain("early marker");
-      expect(outputTail.endsWith("final stdout\nfinal stderr\n")).toBe(true);
+      const finalLines = "\nfinal stdout\nfinal stderr\n";
+      const snowmen = Math.floor((8192 - Buffer.byteLength(finalLines)) / Buffer.byteLength("☃"));
+      expect(f.recorded().outputTail).toBe("☃".repeat(snowmen) + finalLines);
     });
 
     test.each(["staged", "unstaged", "untracked"])("refuses a %s change without running the check", (kind) => {
@@ -279,6 +279,22 @@ describe("cli", () => {
       const f = fixture(passingCheck, "~/not-a-repo");
       mkdirSync(join(home, "not-a-repo"));
       f.refuse(f.step(), /git rev-parse.*failed/);
+    });
+
+    test("refuses a registered subdirectory of a different worktree", () => {
+      const f = fixture(passingCheck, "~/project/nested");
+      mkdirSync(join(f.path, "nested"));
+      f.refuse(f.step(), /not the Git worktree root/);
+    });
+
+    test("refuses a configured worktree root outside the registered directory", () => {
+      const f = fixture();
+      const other = join(home, "other");
+      mkdirSync(other);
+      cpSync(join(f.path, "source.txt"), join(other, "source.txt"));
+      cpSync(join(f.path, ".gitignore"), join(other, ".gitignore"));
+      git(f.path, "config", "core.worktree", other);
+      f.refuse(f.step(), /not the Git worktree root/);
     });
 
     test("verifies the registered HEAD despite caller repository overrides", () => {

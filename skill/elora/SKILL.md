@@ -23,9 +23,9 @@ Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your
 
 ## Record a verified step
 
-Run `elora step <ticket> <sha>` from any directory. Use the full or unambiguous abbreviated hexadecimal commit ID for the registered project's current `HEAD`. The project must have a `check` in `registry/projects.json`, and its checkout must be clean: staged, unstaged and non-ignored untracked files prevent the check from running.
+Run `elora step <ticket> <sha>` from any directory. Use the full or unambiguous abbreviated hexadecimal commit ID for the registered project's current `HEAD`. In `registry/projects.json`, the project must have a `check` and its path must point to the Git worktree root. The checkout must be clean: staged, unstaged and non-ignored untracked files prevent the check from running.
 
-Elora runs the check in the registered project directory. Checks are trusted local shell commands; the last 8 KiB of combined stdout and stderr are retained in ticket history. A failed check exits non-zero **and records** the result. If a prerequisite is missing, Elora refuses without running the check or adding a step entry. Neither outcome moves the ticket.
+Elora runs the check in the registered project directory. Checks are trusted local shell commands. Avoid printing secrets: the last 8 KiB of combined stdout and stderr are retained in ticket history. A failed check exits non-zero **and records** the result. If a prerequisite is missing, Elora refuses without running the check or adding a step entry. Neither outcome moves the ticket.
 
 ## Rules
 

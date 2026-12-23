@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -214,14 +214,19 @@ export class Elora {
   }
 
   async step(ref: string, inputSha: string, ctx: Context): Promise<number> {
-    const ticket = this.get(ref);
-    const { id, check, path } = this.project(ticket.project);
+    const ticketId = this.resolve(ref);
+    const { id, check, path } = this.project(this.load(ticketId).project);
     if (!check?.trim()) throw new Refused(`project ${id} has no configured check`);
     if (!/^[0-9a-f]{4,64}$/i.test(inputSha)) throw new Refused("provide a hexadecimal commit SHA");
 
-    const cwd = resolve(this.home, expandPath(path));
+    const registered = resolve(this.home, expandPath(path));
     // Run in the registered checkout even when called from a Git hook or another repository.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const root = projectGit(registered, env, ["rev-parse", "--show-toplevel"]).slice(0, -1);
+    const cwd = realpathSync(root);
+    if (cwd !== realpathSync(registered)) {
+      throw new Refused(`registered directory ${registered} is not the Git worktree root (${cwd})`);
+    }
     const git = (...args: string[]) => projectGit(cwd, env, args);
     const head = git("rev-parse", "--verify", "HEAD^{commit}").trim();
     const hashes = git("rev-parse", `--disambiguate=${inputSha.toLowerCase()}`).trim();
@@ -234,7 +239,7 @@ export class Elora {
     const stat = git("show", "--stat", "--no-color", head, "--");
     const { exitCode, outputTail } = await runCheck(check, cwd, env);
 
-    this.locked(() => this.append(ticket.id, {
+    this.locked(() => this.append(ticketId, {
       ts: now(), actor: ctx.actor, cwd: ctx.cwd, type: "step",
       sha: head, stat, check, exitCode, outputTail,
     }));
