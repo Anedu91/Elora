@@ -14,7 +14,7 @@ Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your
 
 - `elora projects`: registered projects, their client, surface and path. Find the project whose path contains your working directory.
 - `elora list [--status <s>] [--project <p>]`: open tickets.
-- `elora show <ticket>`: request, artifacts and history. Read it before working on a ticket.
+- `elora show <ticket>`: read the request, recorded step results (time, short SHA, pass or fail, and files changed), and other history before working on a ticket. Shows the newest artifact of each kind in full and older runs by filename only. It does not rerun checks.
 - `elora capture <project> <title> --body "<request>"`: create a ticket in `inbox`. Write the request as received, in product language; it can never be rewritten.
   For a bug report, optionally use `elora capture <project> <title> --kind fix --body "<request>"`. Capture records the kind without running the template.
 - `elora log <ticket> "<what you did>" [--next "<next action>"]`: record work done in the project, with file paths or evidence.
@@ -26,9 +26,9 @@ Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your
 
 Use `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` from any directory for tickets in `doing` or `review`. Use `fix` to propose a fix, not to apply it. If needed, pick the literal name from `omp skill list <project-directory>`.
 
-Use the supported OMP release (`omp/19.8.11`). Elora refuses active dotenv files, project `bunfig.toml`, and invalid OMP settings rather than letting startup load or rewrite them. OMP gets only `read`, `grep`, `glob`, and `find`. This is tool filtering, not an operating-system sandbox.
+Read-only runs require macOS startup isolation and the standalone OMP release `omp/19.8.11`. Elora refuses to run without those protections. OMP gets only `read`, `grep`, `glob`, and `find` for local filesystem paths; the launcher blocks project startup preloads and writes to project and ticket files.
 
-On success, use the printed artifact filename to find the result; the ticket moves to or stays in `review`. On a failed attempt, read the reason from the CLI or `elora show`; no artifact is saved and ticket state is unchanged. `--max-cost` stops new model requests at OMP's threshold; requests already in flight may exceed it.
+On success, use the printed artifact filename to find the result; the ticket moves to or stays in `review`. If the run fails, is cancelled with Ctrl+C, or returns no answer, read the recorded reason in `elora show`; Elora saves no artifact and leaves ticket state unchanged. `--max-cost` stops new model requests at OMP's threshold; requests already in flight may exceed it.
 
 ## Record a verified step
 
