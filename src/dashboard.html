@@ -134,10 +134,12 @@
       overview.querySelector('[aria-current]')?.removeAttribute('aria-current');
       button?.setAttribute('aria-current', 'true');
       detail.replaceChildren(text('p', 'Loading ticket…'));
+      let writeError;
       try {
         const pending = pendingWrites.get(id);
         if (pending) {
-          saved = (await pending) === undefined;
+          writeError = await pending;
+          saved = writeError === undefined;
           if (version !== detailVersion) return;
         }
         const url = '/api/tickets/' + encodeURIComponent(id);
@@ -215,6 +217,7 @@
           stepSection.append(text('strong', result === 'pass' ? 'Pass' : 'Fail'), ' · ', text('code', sha), text('pre', stat));
         }
         detail.replaceChildren(title, text('p', 'Status: ' + ticket.status), back, actionSection, requestSection, artifactSection, stepSection);
+        if (writeError !== undefined) feedback.textContent = writeError;
         title.focus();
       } catch {
         if (version === detailVersion) {
