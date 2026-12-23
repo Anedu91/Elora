@@ -123,7 +123,7 @@ test("list filters by status and project and hides done by default", () => {
 
 describe("cli", () => {
   const cli = (args: string[], env: Record<string, string> = {}, stdin?: string, cwd?: string) => {
-    const proc = Bun.spawnSync([process.execPath, join(REPO, "bin/elora.ts"), ...args], {
+    const proc = Bun.spawnSync([join(REPO, "bin/elora.ts"), ...args], {
       cwd,
       env: { ...process.env, ELORA_HOME: home, ELORA_ACTOR: "", ...env },
       stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
@@ -315,14 +315,15 @@ describe("cli", () => {
       ]));
       writeFileSync(join(home, "SKILL.md"), "---\nname: guide\n---\nGuide instructions: --extension @file\n");
       symlinkSync(join(runtime, "omp"), join(bin, "omp"));
+      symlinkSync(process.execPath, join(caller, "bun"));
       elora.move(id, "todo", {}, human);
       elora.move(id, "doing", { next: "Keep this next action" }, human);
 
       const env = { ...process.env, ELORA_HOME: home, PATH: `${bin}:${process.env.PATH}`, ELORA_ACTOR: agent.actor, HOME: home };
-      const run = (args: string[], overrides: Record<string, string> = {}) =>
-        cli(["run", ...args], { ...env, ...overrides }, undefined, caller);
+      const run = (args: string[], overrides: Record<string, string> = {}, from = caller) =>
+        cli(["run", ...args], { ...env, ...overrides }, undefined, from);
       const start = (overrides: Record<string, string>) => Bun.spawn(
-        [process.execPath, join(REPO, "bin/elora.ts"), "run", "1", "plan"],
+        [join(REPO, "bin/elora.ts"), "run", "1", "plan"],
         { cwd: caller, env: { ...env, ...overrides }, stdout: "pipe", stderr: "pipe", stdin: "ignore" },
       );
       const read = (name: string) => readFileSync(join(dir, name), "utf8");
@@ -394,7 +395,8 @@ find: {enabled: 'off'}
       expect(args.find((arg: string) => arg.startsWith("--tools=")).slice(8).split(",").sort())
         .toEqual(["find", "glob", "grep", "read"]);
       expect(overlay).toMatchObject({
-        marketplace: { autoUpdate: "off" }, find: { enabled: "on" }, toolInterceptor: { enabled: true },
+        advisor: { enabled: false }, marketplace: { autoUpdate: "off" }, find: { enabled: "on" },
+        toolInterceptor: { enabled: true },
       });
       expect(prompt).toContain("Guide instructions: --extension @file");
       expect(prompt).toContain("--hook @surprise.md");
@@ -418,9 +420,9 @@ find: {enabled: 'off'}
       elora.move(f.id, "done", {}, human);
       const done = f.read("ticket.json");
       const history = f.read("events.jsonl");
-      rmSync(f.record);
+      const launches = readFileSync(f.invocations, "utf8");
       expect(f.run(["1", "plan"])).toMatchObject({ code: 1, err: expect.stringContaining("in done") });
-      expect(existsSync(f.record)).toBe(false);
+      expect(readFileSync(f.invocations, "utf8")).toBe(launches);
       expect(f.read("ticket.json")).toBe(done);
       expect(f.read("events.jsonl")).toBe(history);
     });
@@ -428,7 +430,7 @@ find: {enabled: 'off'}
     runTest.each([
       ["unsupported runtime", { FAKE_VERSION: "omp/18.0.0" }, [], /unsupported omp runtime/, false],
       ["unavailable literal skill", {}, ["--skill", "guide*"], /installed skill not found/, false],
-      ["missing executable", { PATH: "/nonexistent" }, [], /cannot start omp.*not found/, false],
+      ["missing executable", undefined, [], /cannot start omp.*not found/, false],
       ["nonzero exit", { FAKE_ERROR: "fixture diagnostic", FAKE_RESULT: "partial output" }, [], /exit 7.*fixture diagnostic/, true],
       ["termination signal", { FAKE_SIGNAL: "1" }, [], /signal (SIGKILL|9)/, true],
       ["no printable result", { FAKE_RESULT: "\t\n\u00a0" }, [], /omp returned no result/, true],
@@ -436,10 +438,10 @@ find: {enabled: 'off'}
       const f = fixture();
       const original = f.read("ticket.json");
       const before = f.read("events.jsonl");
-      const result = f.run(["1", "plan", ...args], env);
+      const result = f.run(["1", "plan", ...args], env ?? { PATH: f.caller });
       expect(result).toMatchObject({ code: 1, err: expect.stringMatching(reason), out: "" });
       expect(existsSync(f.record)).toBe(started);
-      if ("FAKE_VERSION" in env) expect(readFileSync(f.invocations, "utf8")).toBe('["--version"]\n');
+      if (env && "FAKE_VERSION" in env) expect(readFileSync(f.invocations, "utf8")).toBe('["--version"]\n');
       expect(f.read("ticket.json")).toBe(original);
       expect(f.artifactNames()).toEqual([]);
       expect(f.read("events.jsonl")).toBe(before + JSON.stringify(elora.events(f.id).at(-1)) + "\n");
@@ -455,6 +457,19 @@ find: {enabled: 'off'}
       expect(existsSync(f.invocations)).toBe(false);
       expect(f.read("ticket.json")).toBe(original);
       expect(elora.events(f.id).at(-1)).toMatchObject({ type: "run", message: expect.stringContaining("sandbox-exec is unavailable") });
+    });
+
+    runTest("starts the Elora executable inside the registered project without loading caller settings", () => {
+      const f = fixture();
+      const marker = join(f.cwd, "preload-marker");
+      writeFileSync(join(f.cwd, ".env"), "FAKE_ERROR=caller dotenv reached OMP\n");
+      writeFileSync(join(f.cwd, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+      writeFileSync(join(f.cwd, "preload.ts"),
+        `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "preloaded");`);
+      expect(f.run(["1", "plan"], { BUN_OPTIONS: "--preload=./preload.ts" }, f.cwd))
+        .toMatchObject({ code: 0, out: "plan-1.md\n", err: "" });
+      expect(existsSync(marker)).toBe(false);
+      expect(elora.events(f.id).at(-1)).toMatchObject({ type: "run", cwd: realpathSync(f.cwd) });
     });
 
     runTest("blocks reads of startup settings, writes, and extra executables in both project invocations", () => {

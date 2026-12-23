@@ -26,7 +26,7 @@ Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your
 
 Use `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` from any directory for tickets in `doing` or `review`. Use `fix` to propose a fix, not to apply it. If needed, pick the literal name from `omp skill list <project-directory>`.
 
-Read-only runs require macOS startup isolation and the standalone OMP release `omp/19.8.11`. Elora refuses to run without those protections. OMP gets only `read`, `grep`, `glob`, and `find` for local filesystem paths; the launcher blocks project startup preloads and writes to project and ticket files.
+Execute `elora` directly (or invoke Elora's `bin/elora.ts` by its path), without prefixing it with plain `bun`, so caller Bun config and dotenv are not loaded. Read-only runs also require macOS startup isolation and the standalone OMP release `omp/19.8.11`. OMP gets only `read`, `grep`, `glob`, and `find` for local filesystem paths; the launcher blocks project startup preloads and writes to project and ticket files.
 
 On success, use the printed artifact filename to find the result; the ticket moves to or stays in `review`. If the run fails, is cancelled with Ctrl+C, or returns no answer, read the recorded reason in `elora show`; Elora saves no artifact and leaves ticket state unchanged. `--max-cost` stops new model requests at OMP's threshold; requests already in flight may exceed it.
 

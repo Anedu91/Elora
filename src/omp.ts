@@ -15,6 +15,9 @@ const PROFILE = String.raw`(version 1)
 export async function runOmp(
   cwd: string, tickets: string, prompt: string, options: { skill?: string; maxCost?: number },
 ): Promise<Uint8Array> {
+  if (!process.execArgv.includes("--no-env-file") || !process.execArgv.includes("--config=/dev/null")) {
+    throw new Error("cannot start omp safely: invoke elora or ./bin/elora.ts directly, without plain bun");
+  }
   const binary = Bun.which("omp");
   if (!binary) throw new Error("cannot start omp: executable not found on PATH");
   if (process.platform !== "darwin" || !existsSync(SANDBOX)) {
@@ -47,19 +50,22 @@ export async function runOmp(
       prompt += `\n\nSelected skill instructions:\n\n${readFileSync(skill.filePath, "utf8")}`;
     }
 
-    // The tool names also accept URLs. Block remote/virtual paths before
-    // dispatch, and leave non-read approval tiers unapproved in print mode.
+    // OMP supplies serialized arguments to the interceptor. Match URL syntax
+    // inside destination fields, never the contents of a pattern or query.
+    const remoteDestination = String.raw`"(?:[^"\\]|\\.)*(?:[a-z][a-z0-9+.-]*:/|\bwww\.)`;
+    const localPathsOnly = { flags: "i", message: "Elora read-only runs allow only local filesystem paths." };
     const config = join(scratch, "config.yml");
     writeFileSync(config, JSON.stringify({
+      advisor: { enabled: false },
       marketplace: { autoUpdate: "off" },
       find: { enabled: "on" },
       glob: { enabled: true },
       grep: { enabled: true },
       tools: { approval: { read: null, grep: null, glob: null, find: null } },
-      toolInterceptor: { enabled: true, rules: [{
-        tools: ["read", "grep", "glob", "find"], pattern: String.raw`[a-z][a-z0-9+.-]*:/|\bwww\.`, flags: "i",
-        message: "Elora read-only runs allow only local filesystem paths.",
-      }] },
+      toolInterceptor: { enabled: true, rules: [
+        { ...localPathsOnly, tools: ["read", "grep", "glob", "find"], pattern: String.raw`(?:\{|,)"path":${remoteDestination}` },
+        { ...localPathsOnly, tools: ["glob"], pattern: String.raw`(?:\{|,)"pattern":${remoteDestination}` },
+      ] },
     }));
     return await invoke(command, cwd, [
       "-p", "--allow-home", "--no-session", "--no-tools", "--tools=read,grep,glob,find", "--approval-mode=always-ask",
