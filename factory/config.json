@@ -1,0 +1,25 @@
+{
+  "concurrency": 1,
+  "max_rounds": 3,
+  "base_branch": "main",
+  "merge_method": "merge",
+  "labels": {
+    "queue": "factory",
+    "needs_info": "factory:needs-info",
+    "needs_human": "factory:needs-human"
+  },
+  "routing": {
+    "low":    ["code"],
+    "medium": ["code"],
+    "high":   ["code"]
+  },
+  "surface_reviewers": {
+    "ui": ["ux", "ui"],
+    "security": ["security"]
+  },
+  "protected_paths": [
+    "factory/checks.sh",
+    "factory/config.json"
+  ],
+  "ports": { "base": 5100, "step": 10 }
+}
