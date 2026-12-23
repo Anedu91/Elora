@@ -9,6 +9,7 @@ Usage:
   elora show <ticket>
   elora move <ticket> <status> [-m <message>] [--next <text>]
   elora log <ticket> <message> [--status <status>] [--next <text>]
+  elora step <ticket> <sha>
   elora projects
 
 <ticket> is a number (12) or a full id (012-fix-quotes).
@@ -20,8 +21,7 @@ class UsageError extends Error {}
 
 export async function main(argv: string[]): Promise<number> {
   try {
-    await run(argv);
-    return 0;
+    return (await run(argv)) ?? 0;
   } catch (err) {
     if (err instanceof Refused) {
       console.error(`elora: ${err.message}`);
@@ -38,7 +38,7 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-async function run(argv: string[]): Promise<void> {
+async function run(argv: string[]): Promise<number | void> {
   const [command, ...rest] = argv;
   if (!command || command === "help" || command === "--help" || command === "-h") {
     console.log(USAGE);
@@ -113,6 +113,12 @@ async function run(argv: string[]): Promise<void> {
       const ticket = elora.log(ref, message, { status, next: values.next }, ctx);
       console.log(`${ticket.id} ${ticket.status}`);
       return;
+    }
+    case "step": {
+      const [ref, sha] = expect(positionals, ["ticket", "sha"]);
+      const exitCode = await elora.step(ref, sha, ctx);
+      if (exitCode !== 0) console.error(`elora: check failed (exit ${exitCode}); result recorded`);
+      return exitCode;
     }
     case "projects": {
       expect(positionals, []);
