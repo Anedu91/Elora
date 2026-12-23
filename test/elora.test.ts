@@ -123,7 +123,7 @@ test("list filters by status and project and hides done by default", () => {
 
 describe("cli", () => {
   const cli = (args: string[], env: Record<string, string> = {}, stdin?: string, cwd?: string) => {
-    const proc = Bun.spawnSync(["bun", join(REPO, "bin/elora.ts"), ...args], {
+    const proc = Bun.spawnSync([process.execPath, join(REPO, "bin/elora.ts"), ...args], {
       cwd,
       env: { ...process.env, ELORA_HOME: home, ELORA_ACTOR: "", ...env },
       stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
@@ -160,6 +160,200 @@ describe("cli", () => {
     expect(cli(["move", "1"]).code).toBe(2);
     expect(cli(["list", "--status", "nope"]).code).toBe(2);
     expect(cli(["frobnicate"]).code).toBe(2);
+  });
+
+  describe("run", () => {
+    const fixture = () => {
+      const { id } = capture("Investigate the project", "Investigate the issue.\n--hook @surprise.md\nKeep {artifacts} literal.");
+      const cwd = join(home, "project");
+      const caller = join(home, "caller");
+      const bin = join(home, "bin");
+      const record = join(home, "launch.json");
+      const skill = join(home, "SKILL.md");
+      const dir = join(home, "tickets", id);
+      for (const path of [cwd, caller, bin]) mkdirSync(path);
+      writeFileSync(join(home, "registry/projects.json"), JSON.stringify([
+        { id: "respond-io", name: "Fixture", client: "simple-seguros", path: "./project" },
+      ]));
+      writeFileSync(skill, "---\nname: guide\n---\nGuide instructions: --extension @file\n");
+      const fake = join(bin, "omp");
+      writeFileSync(fake, `#!${process.execPath}
+        import { readFileSync, writeFileSync } from "node:fs";
+        const args = process.argv.slice(2);
+        if (args.join(" ") === "--version") {
+          console.log(process.env.FAKE_VERSION ?? "omp/19.8.11");
+        } else if (args.join(" ") === "skill list --json") {
+          console.log(JSON.stringify({ skills: [{ name: "guide", filePath: ${JSON.stringify(skill)} }] }));
+        } else if (args.includes("-p")) {
+          const prompt = await Bun.stdin.text();
+          const config = args.find(arg => arg.startsWith("--config="));
+          const overlay = config ? Bun.YAML.parse(readFileSync(config.slice(9), "utf8")) : null;
+          writeFileSync(${JSON.stringify(record)}, JSON.stringify({ args, cwd: process.cwd(), prompt, overlay }));
+          if (process.env.FAKE_MOVE) {
+            for (const status of process.env.FAKE_MOVE.split(",")) {
+              const move = Bun.spawnSync([process.execPath, ${JSON.stringify(join(REPO, "bin/elora.ts"))},
+                "move", "1", status], { env: { ...process.env, ELORA_ACTOR: "manuel" } });
+              if (move.exitCode !== 0) throw new Error(move.stderr.toString());
+            }
+          }
+          process.stdout.write(process.env.FAKE_RESULT ?? "Result\\n");
+          if (process.env.FAKE_SIGNAL) process.kill(process.pid, "SIGKILL");
+          if (process.env.FAKE_ERROR) {
+            process.stderr.write(process.env.FAKE_ERROR);
+            process.exitCode = 7;
+          }
+        } else {
+          throw new Error("unexpected invocation");
+        }
+      `, { mode: 0o755 });
+      elora.move(id, "todo", {}, human);
+      elora.move(id, "doing", { next: "Keep this next action" }, human);
+
+      const run = (args: string[], env: Record<string, string> = {}) => cli(["run", ...args], {
+        PATH: `${bin}:${process.env.PATH}`, ELORA_ACTOR: agent.actor, HOME: home, ...env,
+      }, undefined, caller);
+      const read = (name: string) => readFileSync(join(dir, name), "utf8");
+      const launch = () => JSON.parse(readFileSync(record, "utf8"));
+      return { id, cwd, caller, record, run, read, launch, artifactNames: () => elora.artifacts(id) };
+    };
+
+    test("rejects unsupported kinds and invalid costs as usage errors before launching", () => {
+      const f = fixture();
+      const previous = f.read("events.jsonl");
+      for (const args of [["publish"], ...["0", "-1", "Infinity", "NaN", "", "nope", "0x10"].map(
+        (value) => ["research", `--max-cost=${value}`],
+      )]) {
+        expect(f.run(["1", ...args]).code).toBe(2);
+      }
+      expect(existsSync(f.record)).toBe(false);
+      expect(f.read("events.jsonl")).toBe(previous);
+    });
+
+    test("uses each template and includes the latest research first for plans", () => {
+      const f = fixture();
+      expect(f.run(["1", "research"], { FAKE_RESULT: "Research marker one.\n" }).out).toBe("research-1.md\n");
+      const research = f.launch().prompt;
+      expect(research).toContain("You are investigating the project");
+      expect(research).toContain("(No previous artifacts.)");
+
+      expect(f.run([f.id, "fix"], { FAKE_RESULT: "Fix suggestion marker.\n" }).out).toBe("fix-1.md\n");
+      const fix = f.launch().prompt;
+      expect(fix).toContain("Inspect the project and propose a fix.");
+      // A removed historical number is never reused.
+      writeFileSync(join(home, "tickets", f.id, "research-9.md"), "Research marker nine.\n");
+      expect(f.run(["1", "research"], { FAKE_RESULT: "Research marker ten.\n" }).out).toBe("research-10.md\n");
+
+      expect(f.run(["1", "plan"]).out).toBe("plan-1.md\n");
+      const plan: string = f.launch().prompt;
+      expect(plan).toContain("You are planning work");
+      expect([...plan.matchAll(/^### (.+)$/gm)].map((m) => m[1])).toEqual([
+        "research-10.md", "fix-1.md", "research-1.md", "research-9.md",
+      ]);
+      for (const marker of ["Research marker one.", "Fix suggestion marker.", "Research marker nine.", "Research marker ten."]) {
+        expect(plan.split(marker)).toHaveLength(2);
+      }
+      for (const prompt of [research, fix, plan]) {
+        expect(prompt).toContain(`ticket ${f.id} (respond-io)`);
+        expect(prompt).toContain(f.read("request.md"));
+      }
+    });
+
+    test("passes prompt and named skill as data and locks down OMP in the registered project", () => {
+      const f = fixture();
+      mkdirSync(join(f.cwd, ".omp"));
+      writeFileSync(join(f.cwd, ".omp", "config.yml"), `extensions: [./editor.ts]
+bash: {enabled: true}
+marketplace: {autoUpdate: auto}
+find: {enabled: 'off'}
+`);
+      expect(f.run(["1", "plan", "--skill", "guide", "--max-cost", "0.25"]).code).toBe(0);
+      const { cwd, args, prompt, overlay } = f.launch();
+      expect(cwd).toBe(realpathSync(f.cwd));
+      expect(args).toEqual([
+        "-p", "--allow-home", "--no-session", "--no-tools", "--tools=read,grep,glob,find",
+        "--no-extensions", "--no-lsp", "--no-skills", "--no-rules", "--no-context-files",
+        expect.stringMatching(/^--config=.+\/config\.yml$/), "--max-cost=0.25",
+      ]);
+      expect(overlay).toMatchObject({ marketplace: { autoUpdate: "off" }, find: { enabled: "on" } });
+      expect(prompt).toContain("Guide instructions: --extension @file");
+      expect(prompt).toContain("--hook @surprise.md");
+    });
+
+    test("preserves prior artifacts and records both attributable review outcomes", () => {
+      const f = fixture();
+      expect(f.run(["1", "plan"], { FAKE_RESULT: "First\n\n" })).toMatchObject({ code: 0, out: "plan-1.md\n" });
+      const first = f.read("plan-1.md");
+      expect(first).toBe("First\n\n");
+      expect(f.run([f.id, "plan"], { FAKE_RESULT: "Second\n" })).toMatchObject({ code: 0, out: "plan-2.md\n" });
+      expect(f.launch().args.some((arg: string) => arg.startsWith("--max-cost"))).toBe(false);
+      expect(f.read("plan-1.md")).toBe(first);
+      expect(f.read("plan-2.md")).toBe("Second\n");
+      expect(JSON.parse(f.read("ticket.json"))).toMatchObject({ kind: "plan", status: "review", next: "Keep this next action" });
+      const context = { type: "run", actor: agent.actor, cwd: realpathSync(f.caller), to: "review" };
+      expect(elora.events(f.id).slice(3)).toMatchObject([
+        { ...context, from: "doing", artifact: "plan-1.md" },
+        { ...context, from: "review", artifact: "plan-2.md" },
+      ]);
+      elora.move(f.id, "done", {}, human);
+      const done = f.read("ticket.json");
+      const history = f.read("events.jsonl");
+      rmSync(f.record);
+      expect(f.run(["1", "plan"])).toMatchObject({ code: 1, err: expect.stringContaining("in done") });
+      expect(existsSync(f.record)).toBe(false);
+      expect(f.read("ticket.json")).toBe(done);
+      expect(f.read("events.jsonl")).toBe(history);
+    });
+
+    test.each([
+      ["unsupported runtime", { FAKE_VERSION: "omp/18.0.0" }, [], /unsupported omp runtime/, false],
+      ["unavailable literal skill", {}, ["--skill", "guide*"], /installed skill not found/, false],
+      ["missing executable", { PATH: "/nonexistent" }, [], /cannot start omp.*not found/, false],
+      ["nonzero exit", { FAKE_ERROR: "fixture diagnostic", FAKE_RESULT: "partial output" }, [], /exit 7.*fixture diagnostic/, true],
+      ["termination signal", { FAKE_SIGNAL: "1" }, [], /signal (SIGKILL|9)/, true],
+    ] as const)("records %s without changing state or saving partial output", (_, env, args, reason, started) => {
+      const f = fixture();
+      const original = f.read("ticket.json");
+      const before = f.read("events.jsonl");
+      const result = f.run(["1", "plan", ...args], env);
+      expect(result).toMatchObject({ code: 1, err: expect.stringMatching(reason), out: "" });
+      expect(existsSync(f.record)).toBe(started);
+      expect(f.read("ticket.json")).toBe(original);
+      expect(f.artifactNames()).toEqual([]);
+      expect(f.read("events.jsonl")).toBe(before + JSON.stringify(elora.events(f.id).at(-1)) + "\n");
+      expect(elora.events(f.id).at(-1)).toMatchObject({
+        type: "run", actor: agent.actor, cwd: realpathSync(f.caller), message: expect.stringMatching(reason),
+      });
+    });
+
+    test("refuses startup hazards without allowing an OMP project configuration rewrite", () => {
+      const f = fixture();
+      const dotenv = join(f.cwd, ".env");
+      const config = join(f.cwd, ".omp", "config.yml");
+      const original = f.read("ticket.json");
+      writeFileSync(dotenv, "PI_CONFIG_DIR=./project-settings\n");
+      expect(f.run(["1", "plan"]).err).toContain("project startup file .env");
+      rmSync(dotenv);
+      mkdirSync(join(f.cwd, ".omp"));
+      writeFileSync(config, "[not a mapping]\n");
+      expect(f.run(["1", "plan"]).err).toContain("expected a settings mapping");
+      expect(readFileSync(config, "utf8")).toBe("[not a mapping]\n");
+      expect(existsSync(f.record)).toBe(false);
+      expect(f.read("ticket.json")).toBe(original);
+    });
+
+    test("discards a result after intervening moves even if the status returns to doing", () => {
+      const f = fixture();
+      expect(f.run(["1", "plan"], { FAKE_MOVE: "blocked,doing" })).toMatchObject({
+        code: 1, err: expect.stringContaining("moved during the run"),
+      });
+      expect(f.artifactNames()).toEqual([]);
+      expect(elora.get(f.id)).toMatchObject({ status: "doing", kind: null, next: "Keep this next action" });
+      expect(elora.events(f.id).slice(3)).toMatchObject([
+        { type: "move", from: "doing", to: "blocked" },
+        { type: "move", from: "blocked", to: "doing" },
+        { type: "run", message: expect.stringContaining("result discarded") },
+      ]);
+    });
   });
 
   describe("step", () => {

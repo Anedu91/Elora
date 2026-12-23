@@ -1,6 +1,10 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { runOmp } from "./omp.ts";
+
+export const RUN_KINDS = ["research", "plan", "fix"] as const;
+export type RunKind = (typeof RUN_KINDS)[number];
 
 export const STATUSES = ["inbox", "todo", "doing", "review", "blocked", "done"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -61,7 +65,11 @@ export type TicketEvent = {
   to?: Status;
   message?: string;
   cwd: string;
-} & ({ type: Exclude<EventType, "step"> } | ({ type: "step" } & StepEvidence));
+} & (
+  | { type: Exclude<EventType, "run" | "step"> }
+  | ({ type: "step" } & StepEvidence)
+  | ({ type: "run" } & ({ artifact: string; from: Status; to: "review" } | { artifact?: never; message: string }))
+);
 
 /** Who is acting and from where; every write records both. */
 export interface Context {
@@ -246,13 +254,75 @@ export class Elora {
     return exitCode;
   }
 
+  async run(ref: string, kind: RunKind, opts: { skill?: string; maxCost?: number }, ctx: Context): Promise<string> {
+    const id = this.resolve(ref);
+    const dir = join(this.ticketsDir, id);
+    // Comparing status alone misses a move away and back while OMP runs.
+    const lastMove = () => this.events(id).findLastIndex((event) => event.type === "move");
+    const { ticket, move } = this.locked(() => {
+      const ticket = this.load(id);
+      if (ticket.status !== "doing" && ticket.status !== "review") {
+        throw new Refused(`cannot run ${id} in ${ticket.status}; expected doing or review`);
+      }
+      return { ticket, move: lastMove() };
+    });
+
+    const event = { ...ctx, type: "run" as const };
+    const fail = (message: string): never => {
+      this.append(id, { ...event, ts: now(), message });
+      throw new Refused(message);
+    };
+    let result: Uint8Array;
+    try {
+      const project = this.project(ticket.project);
+      const cwd = realpathSync(resolve(this.home, expandPath(project.path)));
+      const template = readFileSync(join(this.home, "kinds", `${kind}.md`), "utf8");
+      const files = this.artifactNames(id);
+      if (kind === "plan") {
+        const latest = files.findLastIndex((file) => file.startsWith("research-"));
+        if (latest > 0) files.unshift(files.splice(latest, 1)[0]!);
+      }
+      const fields = {
+        ticket: id,
+        project: project.id,
+        request: readFileSync(join(dir, "request.md"), "utf8"),
+        artifacts: files.map((file) => `### ${file}\n\n${readFileSync(join(dir, file), "utf8")}`).join("\n\n") || "(No previous artifacts.)",
+      };
+      const prompt = template.replace(/\{(ticket|project|request|artifacts)\}/g, (_, key: keyof typeof fields) => fields[key]);
+      result = await runOmp(cwd, prompt, opts);
+    } catch (err) {
+      return this.locked(() => fail(err instanceof Error ? err.message : String(err)));
+    }
+
+    return this.locked(() => {
+      const current = this.load(id);
+      const from = current.status;
+      if ((from !== "doing" && from !== "review") || move !== lastMove()) {
+        return fail(`ticket ${id} moved during the run (now ${from}); result discarded`);
+      }
+      const latest = this.artifactNames(id).findLast((file) => file.startsWith(`${kind}-`));
+      const number = latest ? Number(ARTIFACT.exec(latest)![2]) + 1 : 1;
+      const artifact = `${kind}-${number}.md`;
+      const ts = now();
+      writeFileSync(join(dir, artifact), result, { flag: "wx" });
+      Object.assign(current, { kind, status: "review", updated: ts });
+      this.save(current);
+      this.append(id, { ...event, ts, artifact, from, to: "review" });
+      return artifact;
+    });
+  }
+
   request(ref: string): string {
     return readFileSync(join(this.ticketsDir, this.resolve(ref), "request.md"), "utf8");
   }
 
   /** Artifact file names, ordered by kind then run number. */
   artifacts(ref: string): string[] {
-    return readdirSync(join(this.ticketsDir, this.resolve(ref)))
+    return this.artifactNames(this.resolve(ref));
+  }
+
+  private artifactNames(id: string): string[] {
+    return readdirSync(join(this.ticketsDir, id))
       .flatMap((f) => {
         const m = ARTIFACT.exec(f);
         return m ? [{ f, kind: m[1]!, n: Number(m[2]) }] : [];

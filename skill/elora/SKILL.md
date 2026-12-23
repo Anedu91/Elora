@@ -22,6 +22,14 @@ Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your
 
 `<ticket>` is the number (`12`) or the full id (`012-fix-quotes`).
 
+## Run a ticket read-only
+
+Use `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` from any directory for tickets in `doing` or `review`. Use `fix` to propose a fix, not to apply it. If needed, pick the literal name from `omp skill list <project-directory>`.
+
+Use the supported OMP release (`omp/19.8.11`). Elora refuses active dotenv files, project `bunfig.toml`, and invalid OMP settings rather than letting startup load or rewrite them. OMP gets only `read`, `grep`, `glob`, and `find`. This is tool filtering, not an operating-system sandbox.
+
+On success, use the printed artifact filename to find the result; the ticket moves to or stays in `review`. On a failed attempt, read the reason from the CLI or `elora show`; no artifact is saved and ticket state is unchanged. `--max-cost` stops new model requests at OMP's threshold; requests already in flight may exceed it.
+
 ## Record a verified step
 
 Run `elora step <ticket> <sha>` from any directory. Use the full or unambiguous abbreviated hexadecimal commit ID for the registered project's current `HEAD`. In `registry/projects.json`, the project must have a `check` and its path must point to the Git worktree root. The checkout must be clean: staged, unstaged and non-ignored untracked files prevent the check from running.
