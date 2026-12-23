@@ -1,0 +1,9 @@
+[
+  { "id": "factoria", "name": "FactorIA", "client": "gnp", "path": "~/Documents/programing/aureum/gnp/FactorIA" },
+  { "id": "data-enrichment", "name": "Data enrichment", "client": "gnp", "path": "~/Documents/programing/aureum/gnp/data_enrichtment" },
+  { "id": "enriquecimiento-morales", "name": "Enriquecimiento morales", "client": "gnp", "path": "~/Documents/programing/aureum/gnp/enriquecimiento_morales" },
+  { "id": "gnp-home", "name": "GNP Home", "client": "gnp", "path": "~/Documents/programing/aureum/gnp/gnp-home" },
+  { "id": "taller-python", "name": "Taller Python", "client": "gnp", "path": "~/Documents/programing/aureum/gnp/taller_python" },
+  { "id": "respond-io", "name": "respond.io", "client": "simple-seguros", "path": "~/Documents/programing/aureum/simple_seguros/respond.io" },
+  { "id": "red-enlace", "name": "Red Enlace", "client": "red-enlace", "path": "~/Documents/programing/aureum/red_enlace" }
+]

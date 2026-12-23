@@ -1,0 +1,18 @@
+{
+  "name": "elora",
+  "version": "0.1.0",
+  "description": "Single entry point to register and follow work across projects.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "elora": "bin/elora.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
+  }
+}
