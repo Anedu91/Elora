@@ -4,18 +4,18 @@ description: Record work in Elora, Manuel's central ticket registry. Use to capt
 ---
 # elora
 
-Elora registers and follows work across Manuel's projects. Projects own their files; Elora only keeps the trace. Its CLI, `elora`, is the only writer of ticket state: never edit files under the Elora repository by hand.
+Elora registers and follows work across Manuel's projects. Projects own their files; Elora only keeps the trace. Agents use the `elora` CLI rather than editing ticket files by hand.
 
 ## Identify yourself
 
-Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your-name>` (for example `agent:omp`). Without it, the action is recorded as Manuel's.
+Run every Elora CLI command with `ELORA_ACTOR=agent:<your-name>` (for example `agent:omp`) so your writes are attributed to you. CLI writes without it are recorded as Manuel's.
 
 ## Commands
 
 - `elora projects`: registered projects, their client, surface and path. Find the project whose path contains your working directory.
 - `elora list [--status <s>] [--project <p>]`: open tickets.
 - `elora show <ticket>`: read the request, recorded step results (time, short SHA, pass or fail, and files changed), and other history before working on a ticket. Shows the newest artifact of each kind in full and older runs by filename only. It does not rerun checks.
-- `elora serve`: start the local, read-only ticket dashboard. Open the printed URL in your browser.
+- `elora serve`: start Manuel's local dashboard. He can open the printed URL to move tickets (including Approve and Close) or add notes without moving them. The dashboard records writes as Manuel; agents use the CLI.
 - `elora capture <project> <title> --body "<request>"`: create a ticket in `inbox`. Write the request as received, in product language; it can never be rewritten.
   For a bug report, optionally use `elora capture <project> <title> --kind fix --body "<request>"`. Capture records the kind without running the template.
 - `elora log <ticket> "<what you did>" [--next "<next action>"]`: record work done in the project, with file paths or evidence.

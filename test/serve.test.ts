@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Elora, type Context } from "../src/elora.ts";
+import { Elora, type Context, type Status } from "../src/elora.ts";
 import { serve } from "../src/serve.ts";
 
 const human: Context = { actor: "manuel", cwd: "/work" };
@@ -44,7 +44,21 @@ function appendStep(dir: string, evidence: typeof pass, ts: string) {
 }
 
 function savedFiles(dir: string) {
-  return readdirSync(dir).sort().map(name => [name, readFileSync(join(dir, name), "utf8")]);
+  return readdirSync(dir).sort().map(name => [name, readFileSync(join(dir, name))]);
+}
+
+function reviewTicket() {
+  const ticket = elora.capture({ project: "elora", title: "Ready for review", body: "", next: "Check notes" }, human);
+  for (const status of ["todo", "doing", "review"] as const) elora.move(ticket.id, status, {}, human);
+  return ticket.id;
+}
+
+function post(id: string, action: string, body: object) {
+  return fetch(new URL(`/api/tickets/${id}/${action}`, server.url), {
+    method: "POST",
+    headers: { Origin: server.url.origin, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 test("lists ticket summaries and project IDs; combines project and Show Done filters", async () => {
@@ -86,6 +100,7 @@ test("reads only saved detail, including latest artifacts and steps in recorded 
     request: "# Review\n\nKeep <b>this text</b> literal.\n",
     artifacts,
     steps: [{ sha: pass.sha, result: "pass", stat: pass.stat }, { sha: fail.sha, result: "fail", stat: fail.stat }],
+    allowedMoves: expect.arrayContaining(["todo", "done", "blocked"]),
   });
   expect(savedFiles(dir)).toEqual(before);
   expect(existsSync(join(home, "unavailable-checkout"))).toBe(false);
@@ -168,4 +183,112 @@ test("rejects foreign Hosts before serving the page or data, and rejects other r
   const unrelated = await fetch(new URL("/registry/projects.json", server.url));
   expect(unrelated.status).toBe(404);
   expect(await unrelated.text()).not.toContain("unavailable-checkout");
+});
+
+test("detail reports the human's allowed moves from every status", async () => {
+  const { id } = elora.capture({ project: "elora", title: "Lifecycle", body: "" }, human);
+  const expected: Record<Status, readonly Status[]> = {
+    inbox: ["todo", "done", "blocked"],
+    todo: ["doing", "done", "blocked"],
+    doing: ["review", "blocked"],
+    review: ["doing", "done", "blocked"],
+    blocked: ["todo", "doing"],
+    done: [],
+  };
+  const url = new URL(`/api/tickets/${id}`, server.url);
+  for (const status of ["inbox", "todo", "doing", "review", "blocked", "todo", "done"] as const) {
+    if (status !== "inbox") elora.move(id, status, {}, human);
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    expect(new Set((await response.json()).allowedMoves)).toEqual(new Set(expected[status]));
+  }
+});
+
+test("approves a review ticket and attributes exactly one move to Manuel", async () => {
+  const id = reviewTicket();
+  const before = elora.events(id);
+
+  const response = await post(id, "move", { status: "doing" });
+
+  expect(response.ok).toBe(true);
+  expect(elora.get(id).status).toBe("doing");
+  expect(elora.events(id)).toEqual([...before, expect.objectContaining({
+    type: "move", actor: "manuel", cwd: process.cwd(), from: "review", to: "doing",
+  })]);
+});
+
+test("refuses a stale approval without changing the saved ticket or history", async () => {
+  const id = reviewTicket();
+  const detail = await fetch(new URL(`/api/tickets/${id}`, server.url));
+  expect((await detail.json()).allowedMoves).toContain("doing");
+  elora.move(id, "done", {}, human);
+  const dir = join(home, "tickets", id);
+  const before = savedFiles(dir);
+
+  const response = await post(id, "move", { status: "doing" });
+
+  expect(response.ok).toBe(false);
+  expect(await response.json()).toEqual({ error: "cannot move from done to doing" });
+  expect(savedFiles(dir)).toEqual(before);
+});
+
+test("logs a note on a Done ticket without changing its status or Next; rejects a blank note", async () => {
+  const id = reviewTicket();
+  const { status, next } = elora.move(id, "done", {}, human);
+  const before = elora.events(id);
+  const message = "Reviewed the handoff.";
+  const response = await post(id, "log", { message });
+
+  expect(response.ok).toBe(true);
+  expect(elora.get(id)).toMatchObject({ status, next });
+  expect(elora.events(id)).toEqual([...before, expect.objectContaining({
+    type: "log", actor: "manuel", cwd: process.cwd(), message,
+  })]);
+
+  const dir = join(home, "tickets", id);
+  const saved = savedFiles(dir);
+  const blank = await post(id, "log", { message: " \n\t " });
+  expect(blank.ok).toBe(false);
+  expect(await blank.json()).toEqual({ error: "log message is empty" });
+  expect(savedFiles(dir)).toEqual(saved);
+});
+
+test("rejects disallowed write requests before changing a ticket or its history", async () => {
+  const id = reviewTicket();
+  const dir = join(home, "tickets", id);
+  const before = savedFiles(dir);
+  const move = `/api/tickets/${id}/move`;
+  const log = `/api/tickets/${id}/log`;
+  const origin = server.url.origin;
+  const media = { "Content-Type": "application/json" };
+  const headers = { ...media, Origin: origin };
+  const valid = '{"status":"doing"}';
+  const cases = [
+    { path: move, headers: { ...headers, Host: "outside.invalid" }, body: valid, status: 403 },
+    { path: move, headers: { ...headers, Origin: "https://outside.invalid" }, body: valid, status: 403 },
+    { path: move, headers: media, body: valid, status: 403 },
+    { path: move, headers: { ...headers, "Content-Type": "text/plain" }, body: valid, status: 415 },
+    { path: move, headers, body: '{"status":', status: 400 },
+    { path: "/api/tickets//move", headers, body: valid, status: 405 },
+    { path: `/api/tickets/${id.split("-")[0]}/move`, headers, body: valid, status: 404 },
+    { path: "/api/tickets/999-missing/log", headers, body: '{"message":"A note"}', status: 404 },
+    { path: move, headers, body: '{"status":"unknown"}', status: 400 },
+    { path: move, headers, body: '{"status":"doing","actor":"agent:other"}', status: 400 },
+    { path: move, headers, body: '{"status":"doing","context":{"actor":"agent:other"}}', status: 400 },
+    { path: move, headers, body: '{"status":"doing","next":"Replace next"}', status: 400 },
+    { path: log, headers, body: '{"message":"A note","cwd":"/elsewhere"}', status: 400 },
+    { path: log, headers, body: '{"message":"A note","status":"done"}', status: 400 },
+    { path: log, headers, body: '{"message":7}', status: 400 },
+    { path: log, headers, body: '["A note"]', status: 400 },
+  ] satisfies { path: string; headers: HeadersInit; body: string; status: number }[];
+  for (const { path, headers, body, status } of cases) {
+    const response = await fetch(new URL(path, server.url), { method: "POST", headers, body });
+    expect(response.status).toBe(status);
+    expect(response.headers.get("access-control-allow-origin")).toBeNull();
+    await response.body?.cancel();
+    expect(savedFiles(dir)).toEqual(before);
+  }
+  expect((await fetch(new URL(move, server.url))).status).toBe(404);
+  expect((await fetch(new URL(log, server.url), { method: "OPTIONS", headers })).status).toBe(405);
+  expect(savedFiles(dir)).toEqual(before);
 });

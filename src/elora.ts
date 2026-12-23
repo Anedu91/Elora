@@ -88,12 +88,21 @@ export function isAgent(actor: string): boolean {
   return actor.startsWith("agent:");
 }
 
+function moveRefusal(from: Status, to: Status, actor: string) {
+  if (from === to) return "same";
+  if (!(to === "blocked" ? from !== "done" : TRANSITIONS[from].includes(to))) return "transition";
+  if (isAgent(actor) && !AGENT_TARGETS[to]) return "actor";
+}
+
+export function allowedMoves(from: Status, actor: string): Status[] {
+  return STATUSES.filter((to) => moveRefusal(from, to, actor) === undefined);
+}
+
 export function checkMove(from: Status, to: Status, actor: string): void {
-  if (from === to) throw new Refused(`ticket is already ${to}`);
-  const allowed = to === "blocked" ? from !== "done" : TRANSITIONS[from].includes(to);
-  if (!allowed) throw new Refused(`cannot move from ${from} to ${to}`);
-  if (isAgent(actor) && !AGENT_TARGETS[to]) {
-    throw new Refused(`${actor} cannot move a ticket to ${to}; only ${HUMAN} approves and closes`);
+  switch (moveRefusal(from, to, actor)) {
+    case "same": throw new Refused(`ticket is already ${to}`);
+    case "transition": throw new Refused(`cannot move from ${from} to ${to}`);
+    case "actor": throw new Refused(`${actor} cannot move a ticket to ${to}; only ${HUMAN} approves and closes`);
   }
 }
 
