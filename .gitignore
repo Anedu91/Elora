@@ -2,6 +2,9 @@
 node_modules/
 
 # Software factory scaffolding, copied from mixed_factory; local only, removed once Elora runs its own loop.
-/.omp/
+/.omp/agents/
+/.omp/commands/
+/.omp/config.yml
+/.omp/skills/factory/
 /factory/
 /.worktrees/
