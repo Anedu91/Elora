@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
-import { defaultHome, Elora, HUMAN, isStatus, Refused, RUN_KINDS, STATUSES, type Context, type Status, type Ticket } from "./elora.ts";
+import { defaultHome, Elora, HUMAN, isStatus, Refused, RUN_KINDS, statFileCount, STATUSES, type Context, type Status, type Ticket } from "./elora.ts";
+import { mcp } from "./mcp.ts";
 import { serve } from "./serve.ts";
 
 const USAGE = `elora: register and follow work across projects
@@ -9,6 +10,7 @@ Usage:
   elora list [--status <status>] [--project <project>] [--all]
   elora show <ticket>
   elora serve
+  elora mcp
   elora move <ticket> <status> [-m <message>] [--next <text>]
   elora log <ticket> <message> [--status <status>] [--next <text>]
   elora step <ticket> <sha>
@@ -27,14 +29,14 @@ export async function main(argv: string[]): Promise<number> {
     return (await run(argv)) ?? 0;
   } catch (err) {
     if (err instanceof Refused) {
-      console.error(`elora: ${err.message}`);
+      console.error(`elora: ${terminalText(err.message, true)}`);
       return 1;
     }
     if (
       err instanceof UsageError ||
       (err instanceof Error && "code" in err && String(err.code).startsWith("ERR_PARSE_ARGS"))
     ) {
-      console.error(`elora: ${err.message}\n\n${USAGE}`);
+      console.error(`elora: ${terminalText(err.message, true)}\n\n${USAGE}`);
       return 2;
     }
     throw err;
@@ -45,6 +47,11 @@ async function run(argv: string[]): Promise<number | void> {
   const [command, ...rest] = argv;
   if (!command || command === "help" || command === "--help" || command === "-h") {
     console.log(USAGE);
+    return;
+  }
+  if (command === "mcp") {
+    expect(rest, []);
+    await mcp(new Elora(defaultHome()));
     return;
   }
   const ctx: Context = { actor: process.env.ELORA_ACTOR || HUMAN, cwd: process.cwd() };
@@ -117,7 +124,7 @@ async function run(argv: string[]): Promise<number | void> {
         }
       }
       const artifacts = elora.artifacts(ref);
-      console.log(
+      console.log(terminalText(
         [
           `${ticket.id}  [${ticket.status}]`,
           `project  ${project.id} (${client?.name ?? project.client}${client?.surface ? `, via ${client.surface}` : ""})`,
@@ -137,7 +144,8 @@ async function run(argv: string[]): Promise<number | void> {
           "events:",
           ...history,
         ].join("\n"),
-      );
+        true,
+      ));
       return;
     }
     case "serve": {
@@ -190,19 +198,6 @@ function parseStatus(value: string): Status {
   return value;
 }
 
-function statFileCount(stat: string): number {
-  // Count the file rows above the summary using Git's locale-independent separator.
-  const summary = /(?:^|\n) \S[^\n]*\n?$/.exec(stat);
-  let files = 0;
-  for (let end = summary?.index ?? 0; end > 0;) {
-    const start = stat.lastIndexOf("\n", end - 1) + 1;
-    if (stat[start] !== " " || stat.lastIndexOf(" | ", end - 1) < start) break;
-    files++;
-    end = start - 1;
-  }
-  return files;
-}
-
 function printTable(tickets: Ticket[]): void {
   if (!tickets.length) {
     console.log("no tickets");
@@ -214,7 +209,20 @@ function printTable(tickets: Ticket[]): void {
   ]);
 }
 
+function terminalText(value: string, multiline = false): string {
+  const controls = multiline ? /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g : /\p{Cc}/gu;
+  return value.replace(controls, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
+}
+
 function printRows(rows: string[][]): void {
-  const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
+  const widths = rows[0]!.map((_, i) => {
+    let width = 0;
+    for (const row of rows) {
+      const cell = terminalText(row[i]!);
+      row[i] = cell;
+      width = Math.max(width, cell.length);
+    }
+    return width;
+  });
   for (const row of rows) console.log(row.map((cell, i) => cell.padEnd(widths[i]!)).join("  ").trimEnd());
 }

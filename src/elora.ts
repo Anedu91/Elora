@@ -430,6 +430,19 @@ export class Elora {
   }
 }
 
+export function statFileCount(stat: string): number {
+  // Count the file rows above the summary using Git's locale-independent separator.
+  const summary = /(?:^|\n) \S[^\n]*\n?$/.exec(stat);
+  let files = 0;
+  for (let end = summary?.index ?? 0; end > 0;) {
+    const start = stat.lastIndexOf("\n", end - 1) + 1;
+    if (stat[start] !== " " || stat.lastIndexOf(" | ", end - 1) < start) break;
+    files++;
+    end = start - 1;
+  }
+  return files;
+}
+
 function projectGit(cwd: string, env: NodeJS.ProcessEnv, args: string[]): string {
   const action = `git ${args[0]} in ${cwd}`;
   let proc;
