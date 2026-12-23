@@ -124,7 +124,6 @@ export class Elora {
       .map((f) => f.slice(0, -3))
       .sort();
     this.ticketsDir = join(home, "tickets");
-    mkdirSync(this.ticketsDir, { recursive: true });
   }
 
   project(id: string): Project {
@@ -145,6 +144,7 @@ export class Elora {
     if (input.kind !== undefined) this.checkKind(input.kind);
     const slug = slugify(input.title);
     if (!slug) throw new Refused("title needs at least one letter or digit");
+    mkdirSync(this.ticketsDir, { recursive: true });
     return this.locked(() => {
       const number = Math.max(0, ...this.ticketDirs().map((d) => Number(TICKET_DIR.exec(d)![1]))) + 1;
       const id = `${String(number).padStart(3, "0")}-${slug}`;
@@ -278,7 +278,12 @@ export class Elora {
   }
 
   private ticketDirs(): string[] {
-    return readdirSync(this.ticketsDir).filter((d) => TICKET_DIR.test(d)).sort();
+    try {
+      return readdirSync(this.ticketsDir).filter((d) => TICKET_DIR.test(d)).sort();
+    } catch (err) {
+      if (err instanceof Error && "code" in err && err.code === "ENOENT") return [];
+      throw err;
+    }
   }
 
   private resolve(ref: string): string {
