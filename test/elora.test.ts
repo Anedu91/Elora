@@ -155,12 +155,14 @@ describe("cli", () => {
     ] as const) {
       writeFileSync(join(dir, name), body);
     }
+    symlinkSync("unavailable.md", join(dir, "research-1.md"));
 
     const { code, out } = cli(["show", id]);
     expect(code).toBe(0);
     expect(out).toContain(`plan-2.md\n${plan}`);
     expect(out).toContain(`research-10.md\n${research}`);
     expect(out).toContain("plan-1.md");
+    expect(out).toContain("research-1.md");
     expect(out).toContain("research-2.md");
     expect(out).not.toContain("Superseded plan marker");
     expect(out).not.toContain("Superseded research marker");
@@ -275,6 +277,29 @@ describe("cli", () => {
       };
       return { path, caller, sha, state, step, ran, recorded, refuse };
     };
+
+    test("show does not invoke Git or checks with a registered checkout available", () => {
+      const f = fixture();
+      expect(f.step().code).toBe(0);
+      rmSync(f.ran);
+
+      const bin = join(home, "bin");
+      const gitRan = join(home, "git-ran");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "git"), '#!/bin/sh\n: > "$ELORA_SHOW_GIT_MARKER"\nexec "$ELORA_SHOW_REAL_GIT" "$@"\n', { mode: 0o755 });
+      const { code, out } = cli(["show", "1"], {
+        HOME: home,
+        XDG_CONFIG_HOME: home,
+        PATH: `${bin}:${process.env.PATH}`,
+        ELORA_SHOW_GIT_MARKER: gitRan,
+        ELORA_SHOW_REAL_GIT: Bun.which("git")!,
+      }, undefined, f.caller);
+
+      expect(code).toBe(0);
+      expect(out).toContain(`${f.sha.slice(0, 7)}  pass`);
+      expect(existsSync(gitRan)).toBe(false);
+      expect(existsSync(f.ran)).toBe(false);
+    });
 
     test.each(["~/project", "project", "~/alias"])("records a clean commit from outside %s without changing ticket state", (path) => {
       const f = fixture(passingCheck, path);
