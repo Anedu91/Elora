@@ -1,6 +1,6 @@
 # elora
 
-Manuel's single entry point to register and follow work across his client projects. Projects own their work; Elora keeps the trace from the original request to what was done. Bun + TypeScript, no framework, no database: state is plain files in this repository. Vocabulary: `GLOSSARY.md`. Spec and phases: `.scratch/elora-v1/`.
+Manuel's single entry point to register and follow work across his client projects. Projects own their work; Elora keeps the trace from the original request to what was done. Bun + TypeScript, no framework, no database: state is plain files in this repository.
 
 ## Run
 
@@ -22,13 +22,3 @@ Manuel's single entry point to register and follow work across his client projec
 
 - `bun run check`: type check.
 - `bun test`: tests.
-
-## Agent skills
-
-### Issue tracker
-
-Issues and specs live as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
-
-### Domain docs
-
-Single-context: one root `GLOSSARY.md` plus `docs/adr/`. See `docs/agents/domain.md`.
