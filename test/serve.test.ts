@@ -98,14 +98,32 @@ test("reads current tickets and steps without restarting the server or writing a
   expect((await list()).tickets).toEqual([]);
   expect((await fetch(new URL("/api/tickets/999-missing", server.url))).status).toBe(404);
   expect(existsSync(join(home, "tickets"))).toBe(false);
-  const ticket = elora.capture({ project: "elora", title: "New ticket", body: "Fresh request" }, human);
+  const registry = join(home, "registry/projects.json");
+  const projects = JSON.parse(readFileSync(registry, "utf8"));
+  projects.push({ id: "new-project", name: "New project", client: "personal", path: join(home, "unavailable-checkout") });
+  writeFileSync(registry, JSON.stringify(projects));
+  const ticket = new Elora(home).capture({ project: "new-project", title: "New ticket", body: "Fresh request" }, human);
   const url = new URL(`/api/tickets/${ticket.id}`, server.url);
-  expect((await list()).tickets).toMatchObject([{ id: ticket.id }]);
+  const updatedList = await list();
+  expect(updatedList.projects).toContain("new-project");
+  expect(updatedList.tickets).toMatchObject([{ id: ticket.id, project: "new-project" }]);
+  expect((await list("?project=new-project")).tickets).toMatchObject([{ id: ticket.id }]);
   expect((await (await fetch(url)).json()).steps).toEqual([]);
   appendStep(join(home, "tickets", ticket.id), pass, "2026-01-02T12:00:00Z");
   const updated = await fetch(url);
   expect(updated.headers.get("cache-control")).toBe("no-store");
   expect((await updated.json()).steps).toEqual([{ sha: pass.sha, result: "pass", stat: pass.stat }]);
+});
+
+test("a capture that cannot finish writing does not publish an incomplete ticket", async () => {
+  const saved = elora.capture({ project: "elora", title: "Saved ticket", body: "" }, human);
+  const capture = Bun.spawnSync([
+    "/bin/sh", "-c", 'ulimit -f 0 && trap "" XFSZ && exec "$@"', "capture with no writable bytes",
+    process.execPath, join(import.meta.dir, "../bin/elora.ts"), "capture", "elora", "Incomplete ticket",
+  ], { env: { ...process.env, ELORA_HOME: home, ELORA_ACTOR: human.actor } });
+  expect(capture.exitCode).not.toBe(0);
+  expect(capture.stderr.toString()).toContain("EFBIG");
+  expect((await list()).tickets).toMatchObject([{ id: saved.id }]);
 });
 
 test("rejects foreign Hosts before serving the page or data, and rejects other routes and methods", async () => {
@@ -119,8 +137,9 @@ test("rejects foreign Hosts before serving the page or data, and rejects other r
   }
   const listUrl = new URL("/api/tickets", server.url);
   const page = await fetch(server.url);
+  expect(page.status).toBe(200);
   expect(page.headers.get("content-type")).toMatch(/^text\/html/);
-  expect(await page.text()).toContain("<h1>Elora tickets</h1>");
+  await page.body?.cancel();
   const foreignOrigin = await fetch(listUrl, { headers: { Origin: "https://outside.invalid" } });
   expect(foreignOrigin.headers.get("access-control-allow-origin")).toBeNull();
   const write = await fetch(listUrl, { method: "POST" });

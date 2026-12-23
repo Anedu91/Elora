@@ -8,7 +8,6 @@ const headers = {
 
 export function serve(elora: Elora, port?: number) {
   const dashboard = Bun.file(new URL("./dashboard.html", import.meta.url));
-  const projects = elora.projects.map(({ id }) => id);
   return Bun.serve({
     hostname: "127.0.0.1",
     port,
@@ -34,6 +33,7 @@ export function serve(elora: Elora, port?: number) {
           project: searchParams.get("project") ?? undefined,
           includeDone: searchParams.get("all") === "1",
         }).map(({ id, title, project, kind, status, next }) => ({ id, title, project, kind, status, next }));
+        const projects = elora.projects.map(({ id }) => id);
         return Response.json({ tickets, projects, statuses: STATUSES }, { headers });
       }
 

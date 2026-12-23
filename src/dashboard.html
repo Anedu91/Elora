@@ -26,6 +26,7 @@
     aside > p { margin: 0; }
     aside section { margin-top: 1.25rem; }
     aside h3 { font-size: 1rem; }
+    aside button { width: auto; margin-top: .5rem; }
     pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: ButtonFace; border-radius: .25rem; }
     @media (max-width: 52rem) { main { grid-template-columns: minmax(0, 1fr); } }
   </style>
@@ -48,6 +49,7 @@
     const all = document.querySelector('#all');
     const overview = document.querySelector('#overview');
     const detail = document.querySelector('#detail');
+    const placeholder = detail.firstElementChild;
     let listVersion = 0;
     let detailVersion = 0;
     let selectedId;
@@ -97,9 +99,16 @@
         }
         if (!tickets.length) content.append(text('p', 'No tickets match these filters.'));
         overview.replaceChildren(content);
+        if (selectedId !== undefined && !overview.querySelector('[aria-current]')) clearDetail();
       } catch {
         if (version === listVersion) overview.replaceChildren(text('p', 'Could not load tickets.'));
       }
+    }
+
+    function clearDetail() {
+      detailVersion++;
+      selectedId = undefined;
+      detail.replaceChildren(placeholder);
     }
 
     async function loadDetail(id, button) {
@@ -113,6 +122,13 @@
         if (version !== detailVersion) return;
         const title = text('h2', ticket.title);
         title.tabIndex = -1;
+        const back = text('button', 'Back to ticket list');
+        back.addEventListener('click', () => {
+          const current = overview.querySelector('[aria-current]');
+          current?.removeAttribute('aria-current');
+          clearDetail();
+          current?.focus();
+        });
         const requestSection = document.createElement('section');
         requestSection.append(text('h3', 'Request'), text('pre', request));
         const artifactSection = document.createElement('section');
@@ -125,7 +141,7 @@
         for (const { sha, result, stat } of steps) {
           stepSection.append(text('strong', result === 'pass' ? 'Pass' : 'Fail'), ' · ', text('code', sha), text('pre', stat));
         }
-        detail.replaceChildren(title, requestSection, artifactSection, stepSection);
+        detail.replaceChildren(title, back, requestSection, artifactSection, stepSection);
         title.focus();
       } catch {
         if (version === detailVersion) detail.replaceChildren(text('p', 'Could not load ticket.'));
