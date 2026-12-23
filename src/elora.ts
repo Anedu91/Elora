@@ -250,15 +250,18 @@ export class Elora {
     return readFileSync(join(this.ticketsDir, this.resolve(ref), "request.md"), "utf8");
   }
 
-  /** Artifact file names, ordered by kind then run number. */
-  artifacts(ref: string): string[] {
-    return readdirSync(join(this.ticketsDir, this.resolve(ref)))
-      .flatMap((f) => {
-        const m = ARTIFACT.exec(f);
-        return m ? [{ f, kind: m[1]!, n: Number(m[2]) }] : [];
+  /** Artifacts ordered by kind then run number, with a body only for the latest of each kind. */
+  artifacts(ref: string): { name: string; body?: string }[] {
+    const dir = join(this.ticketsDir, this.resolve(ref));
+    return readdirSync(dir)
+      .flatMap((name) => {
+        const m = ARTIFACT.exec(name);
+        return m ? [{ name, kind: m[1]!, n: Number(m[2]) }] : [];
       })
       .sort((a, b) => a.kind.localeCompare(b.kind) || a.n - b.n)
-      .map((a) => a.f);
+      .map(({ name, kind }, i, files) =>
+        kind === files[i + 1]?.kind ? { name } : { name, body: readFileSync(join(dir, name), "utf8") },
+      );
   }
 
   events(ref: string): TicketEvent[] {
