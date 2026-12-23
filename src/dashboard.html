@@ -53,6 +53,7 @@
     const overview = document.querySelector('#overview');
     const detail = document.querySelector('#detail');
     const placeholder = detail.firstElementChild;
+    const pendingWrites = new Map();
     let listVersion = 0;
     let detailVersion = 0;
     let selectedId;
@@ -67,6 +68,19 @@
       const response = await fetch(url);
       if (!response.ok) throw new Error(response.status);
       return response.json();
+    }
+
+    async function write(url, body) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) return (await response.json()).error;
+      } catch {
+        return 'Could not save the change.';
+      }
     }
 
     async function loadTickets() {
@@ -114,13 +128,18 @@
       detail.replaceChildren(placeholder);
     }
 
-    async function loadDetail(id, button) {
+    async function loadDetail(id, button, saved = false) {
       const version = ++detailVersion;
       selectedId = id;
       overview.querySelector('[aria-current]')?.removeAttribute('aria-current');
-      button.setAttribute('aria-current', 'true');
+      button?.setAttribute('aria-current', 'true');
       detail.replaceChildren(text('p', 'Loading ticket…'));
       try {
+        const pending = pendingWrites.get(id);
+        if (pending) {
+          saved = (await pending) === undefined;
+          if (version !== detailVersion) return;
+        }
         const url = '/api/tickets/' + encodeURIComponent(id);
         const { ticket, request, artifacts, steps, allowedMoves } = await read(url);
         if (version !== detailVersion) return;
@@ -141,26 +160,20 @@
         async function update(action, body) {
           actions.disabled = true;
           feedback.textContent = '';
-          try {
-            const response = await fetch(url + '/' + action, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(body),
-            });
-            if (!response.ok) {
-              const { error } = await response.json();
-              if (version === detailVersion) feedback.textContent = error;
-              return;
-            }
+          const pending = write(url + '/' + action, body).then(async error => {
+            if (error !== undefined) return error;
+            if (action === 'log') note.value = '';
             await loadTickets();
-            if (version === detailVersion) {
-              const current = overview.querySelector('[aria-current]');
-              if (current) await loadDetail(id, current);
-            }
-          } catch {
-            if (version === detailVersion) feedback.textContent = 'Could not save the change.';
-          } finally {
+          });
+          pendingWrites.set(id, pending);
+          const error = await pending;
+          pendingWrites.delete(id);
+          if (version !== detailVersion) return;
+          if (error !== undefined) {
+            feedback.textContent = error;
             actions.disabled = false;
+          } else {
+            loadDetail(id, overview.querySelector('[aria-current]'), true);
           }
         }
 
@@ -204,7 +217,9 @@
         detail.replaceChildren(title, text('p', 'Status: ' + ticket.status), back, actionSection, requestSection, artifactSection, stepSection);
         title.focus();
       } catch {
-        if (version === detailVersion) detail.replaceChildren(text('p', 'Could not load ticket.'));
+        if (version === detailVersion) {
+          detail.replaceChildren(text('p', saved ? 'Change saved, but could not refresh the ticket.' : 'Could not load ticket.'));
+        }
       }
     }
 
