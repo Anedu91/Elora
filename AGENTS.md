@@ -14,7 +14,7 @@ Manuel's single entry point to register and follow work across his client projec
 - `src/cli.ts`: argument parsing and output over the core.
 - `bin/elora.ts`: the executable.
 - `registry/clients.json`, `registry/projects.json`: who and where. Edited by hand.
-- `kinds/<kind>.md`: prompt templates for read-only runs (research, plan).
+- `kinds/<kind>.md`: prompt templates for read-only runs (research, plan, fix).
 - `tickets/<NNN-slug>/`: one directory per ticket: `ticket.json` (state), `request.md` (written once at capture, never rewritten), `<kind>-<n>.md` artifacts (never overwritten), `events.jsonl` (append-only history). Written only through the core.
 - `skill/elora/`: the skill that teaches any agent to use the CLI; linked into `~/.agents/skills/elora`.
 - `.omp/skills/<name>/` (all but `factory`): skills vendored unchanged from `backnotprop/pstack` at `9fa04c9`, MIT (`.omp/skills/LICENSE-pstack`). Project skills: only omp sessions in this repo see them.
