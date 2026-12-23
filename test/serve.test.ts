@@ -115,15 +115,35 @@ test("reads current tickets and steps without restarting the server or writing a
   expect((await updated.json()).steps).toEqual([{ sha: pass.sha, result: "pass", stat: pass.stat }]);
 });
 
-test("a capture that cannot finish writing does not publish an incomplete ticket", async () => {
+test("lists only complete tickets while another capture is in progress", async () => {
   const saved = elora.capture({ project: "elora", title: "Saved ticket", body: "" }, human);
-  const capture = Bun.spawnSync([
-    "/bin/sh", "-c", 'ulimit -f 0 && trap "" XFSZ && exec "$@"', "capture with no writable bytes",
-    process.execPath, join(import.meta.dir, "../bin/elora.ts"), "capture", "elora", "Incomplete ticket",
-  ], { env: { ...process.env, ELORA_HOME: home, ELORA_ACTOR: human.actor } });
-  expect(capture.exitCode).not.toBe(0);
-  expect(capture.stderr.toString()).toContain("EFBIG");
-  expect((await list()).tickets).toMatchObject([{ id: saved.id }]);
+  // The child pauses when capture asks for the actor of its first history entry.
+  const capture = Bun.spawn([process.execPath, "-e", `
+    import { readFileSync } from "node:fs";
+    import { Elora } from ${JSON.stringify(join(import.meta.dir, "../src/elora.ts"))};
+    new Elora(process.env.ELORA_HOME).capture({ project: "elora", title: "New ticket", body: "New request" }, {
+      cwd: "/work",
+      get actor() {
+        console.log("capture paused");
+        readFileSync(0);
+        return "manuel";
+      },
+    });
+  `], { env: { ...process.env, ELORA_HOME: home }, stdin: "pipe", stdout: "pipe" });
+  try {
+    const paused = await capture.stdout.getReader().read();
+    expect(paused.done).toBe(false);
+    expect((await list()).tickets.map((ticket: { id: string }) => ticket.id)).toEqual([saved.id]);
+  } finally {
+    capture.stdin.end();
+    await capture.exited;
+  }
+  expect(await capture.exited).toBe(0);
+  const published = await list();
+  expect(published.tickets.map((ticket: { title: string }) => ticket.title)).toEqual(["Saved ticket", "New ticket"]);
+  const response = await fetch(new URL(`/api/tickets/${published.tickets[1].id}`, server.url));
+  expect(response.status).toBe(200);
+  expect((await response.json()).request).toBe("# New ticket\n\nNew request\n");
 });
 
 test("rejects foreign Hosts before serving the page or data, and rejects other routes and methods", async () => {
