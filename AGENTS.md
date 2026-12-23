@@ -7,6 +7,7 @@ Manuel's single entry point to register and follow work across his client projec
 - `bun install` once (dev dependencies only: TypeScript and Bun types).
 - Execute `./bin/elora.ts <command>` directly, or use `elora <command>` after `bun link` (from this folder). For `run`, do not prefix the executable with plain `bun`: the executable disables caller dotenv and preload loading. `elora help` lists commands.
 - `elora show <ticket>` reads the ticket; see [what `show` displays](skill/elora/SKILL.md#commands).
+- `elora serve` starts the local, read-only ticket dashboard. Open the printed URL in your browser.
 - `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` runs OMP read-only on a `doing` or `review` ticket. Success saves a numbered artifact and puts or keeps the ticket in `review`. A failed attempt records why, without saving output or changing ticket state.
 - A `fix` run proposes a fix; it never applies it. `--max-cost` is OMP's stop threshold, not an exact billing ceiling for requests already in flight. See the [read-only run workflow](skill/elora/SKILL.md#run-a-ticket-read-only) for prerequisites.
 - To record a verified commit on a ticket, follow the [`elora step` workflow](skill/elora/SKILL.md#record-a-verified-step).

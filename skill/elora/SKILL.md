@@ -15,6 +15,7 @@ Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your
 - `elora projects`: registered projects, their client, surface and path. Find the project whose path contains your working directory.
 - `elora list [--status <s>] [--project <p>]`: open tickets.
 - `elora show <ticket>`: read the request, recorded step results (time, short SHA, pass or fail, and files changed), and other history before working on a ticket. Shows the newest artifact of each kind in full and older runs by filename only. It does not rerun checks.
+- `elora serve`: start the local, read-only ticket dashboard. Open the printed URL in your browser.
 - `elora capture <project> <title> --body "<request>"`: create a ticket in `inbox`. Write the request as received, in product language; it can never be rewritten.
   For a bug report, optionally use `elora capture <project> <title> --kind fix --body "<request>"`. Capture records the kind without running the template.
 - `elora log <ticket> "<what you did>" [--next "<next action>"]`: record work done in the project, with file paths or evidence.

@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { runOmp } from "./omp.ts";
@@ -120,24 +120,26 @@ const ARTIFACT = /^([a-z]+)-(\d+)\.md$/;
 
 export class Elora {
   readonly clients: Client[];
-  readonly projects: Project[];
   readonly kinds: string[];
   private readonly ticketsDir: string;
 
   constructor(readonly home: string) {
     this.clients = readJson<Client[]>(join(home, "registry", "clients.json"));
-    this.projects = readJson<Project[]>(join(home, "registry", "projects.json"));
     this.kinds = readdirSync(join(home, "kinds"))
       .filter((f) => f.endsWith(".md"))
       .map((f) => f.slice(0, -3))
       .sort();
     this.ticketsDir = join(home, "tickets");
-    mkdirSync(this.ticketsDir, { recursive: true });
+  }
+
+  get projects(): Project[] {
+    return readJson<Project[]>(join(this.home, "registry", "projects.json"));
   }
 
   project(id: string): Project {
-    const project = this.projects.find((p) => p.id === id);
-    if (!project) throw new Refused(`unknown project ${id}; known: ${this.projects.map((p) => p.id).join(", ")}`);
+    const projects = this.projects;
+    const project = projects.find((p) => p.id === id);
+    if (!project) throw new Refused(`unknown project ${id}; known: ${projects.map((p) => p.id).join(", ")}`);
     return project;
   }
 
@@ -153,11 +155,10 @@ export class Elora {
     if (input.kind !== undefined) this.checkKind(input.kind);
     const slug = slugify(input.title);
     if (!slug) throw new Refused("title needs at least one letter or digit");
+    mkdirSync(this.ticketsDir, { recursive: true });
     return this.locked(() => {
       const number = Math.max(0, ...this.ticketDirs().map((d) => Number(TICKET_DIR.exec(d)![1]))) + 1;
       const id = `${String(number).padStart(3, "0")}-${slug}`;
-      const dir = join(this.ticketsDir, id);
-      mkdirSync(dir);
       const ts = now();
       const ticket: Ticket = {
         id,
@@ -170,9 +171,17 @@ export class Elora {
         updated: ts,
       };
       const body = input.body.trim();
-      writeFileSync(join(dir, "request.md"), `# ${ticket.title}\n${body ? `\n${body}\n` : ""}`, { flag: "wx" });
-      this.save(ticket);
-      this.append(id, { ts, actor: ctx.actor, type: "capture", to: "inbox", cwd: ctx.cwd });
+      // Publish the directory only after all files are ready for readers.
+      const dir = mkdtempSync(join(this.ticketsDir, ".capture-"));
+      try {
+        writeFileSync(join(dir, "request.md"), `# ${ticket.title}\n${body ? `\n${body}\n` : ""}`, { flag: "wx" });
+        this.save(dir, ticket);
+        this.append(dir, { ts, actor: ctx.actor, type: "capture", to: "inbox", cwd: ctx.cwd });
+        renameSync(dir, join(this.ticketsDir, id));
+      } catch (err) {
+        rmSync(dir, { recursive: true, force: true });
+        throw err;
+      }
       return ticket;
     });
   }
@@ -200,8 +209,9 @@ export class Elora {
       const from = ticket.status;
       const ts = now();
       Object.assign(ticket, { status: to, updated: ts }, opts.next !== undefined && { next: opts.next });
-      this.save(ticket);
-      this.append(id, { ts, actor: ctx.actor, type: "move", from, to, message: opts.message, cwd: ctx.cwd });
+      const dir = join(this.ticketsDir, id);
+      this.save(dir, ticket);
+      this.append(dir, { ts, actor: ctx.actor, type: "move", from, to, message: opts.message, cwd: ctx.cwd });
       return ticket;
     });
   }
@@ -215,8 +225,9 @@ export class Elora {
       const ticket = this.load(id);
       const ts = now();
       Object.assign(ticket, { updated: ts }, opts.next !== undefined && { next: opts.next });
-      this.save(ticket);
-      this.append(id, { ts, actor: ctx.actor, type: "log", message, cwd: ctx.cwd });
+      const dir = join(this.ticketsDir, id);
+      this.save(dir, ticket);
+      this.append(dir, { ts, actor: ctx.actor, type: "log", message, cwd: ctx.cwd });
       return ticket;
     });
   }
@@ -247,7 +258,7 @@ export class Elora {
     const stat = git("show", "--stat", "--no-color", head, "--");
     const { exitCode, outputTail } = await runCheck(check, cwd, env);
 
-    this.locked(() => this.append(ticketId, {
+    this.locked(() => this.append(join(this.ticketsDir, ticketId), {
       ts: now(), actor: ctx.actor, cwd: ctx.cwd, type: "step",
       sha: head, stat, check, exitCode, outputTail,
     }));
@@ -262,7 +273,7 @@ export class Elora {
     const event = { ...ctx, type: "run" as const };
     const fail = (reason: unknown): never => {
       const message = reason instanceof Error ? reason.message : String(reason);
-      this.append(id, { ...event, ts: now(), message });
+      this.append(dir, { ...event, ts: now(), message });
       throw new Refused(message);
     };
     const { cwd, prompt, move } = this.locked(() => {
@@ -312,8 +323,8 @@ export class Elora {
       const ts = now();
       writeFileSync(join(dir, artifact), result, { flag: "wx" });
       Object.assign(current, { kind, status: "review", updated: ts });
-      this.save(current);
-      this.append(id, { ...event, ts, artifact, from, to: "review" });
+      this.save(dir, current);
+      this.append(dir, { ...event, ts, artifact, from, to: "review" });
       return artifact;
     });
   }
@@ -353,7 +364,12 @@ export class Elora {
   }
 
   private ticketDirs(): string[] {
-    return readdirSync(this.ticketsDir).filter((d) => TICKET_DIR.test(d)).sort();
+    try {
+      return readdirSync(this.ticketsDir).filter((d) => TICKET_DIR.test(d)).sort();
+    } catch (err) {
+      if (err instanceof Error && "code" in err && err.code === "ENOENT") return [];
+      throw err;
+    }
   }
 
   private resolve(ref: string): string {
@@ -372,14 +388,14 @@ export class Elora {
     return readJson<Ticket>(join(this.ticketsDir, id, "ticket.json"));
   }
 
-  private save(ticket: Ticket): void {
-    const file = join(this.ticketsDir, ticket.id, "ticket.json");
+  private save(dir: string, ticket: Ticket): void {
+    const file = join(dir, "ticket.json");
     writeFileSync(`${file}.tmp`, `${JSON.stringify(ticket, null, 2)}\n`);
     renameSync(`${file}.tmp`, file);
   }
 
-  private append(id: string, event: TicketEvent): void {
-    appendFileSync(join(this.ticketsDir, id, "events.jsonl"), `${JSON.stringify(event)}\n`);
+  private append(dir: string, event: TicketEvent): void {
+    appendFileSync(join(dir, "events.jsonl"), `${JSON.stringify(event)}\n`);
   }
 
   /** Serialize writers across processes with an exclusive lock file; a lock older than 30s is stale. */

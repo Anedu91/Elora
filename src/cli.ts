@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 import { defaultHome, Elora, HUMAN, isStatus, Refused, RUN_KINDS, STATUSES, type Context, type Status, type Ticket } from "./elora.ts";
+import { serve } from "./serve.ts";
 
 const USAGE = `elora: register and follow work across projects
 
@@ -7,6 +8,7 @@ Usage:
   elora capture <project> <title> [--body <text> | --body -] [--kind <kind>] [--next <text>]
   elora list [--status <status>] [--project <project>] [--all]
   elora show <ticket>
+  elora serve
   elora move <ticket> <status> [-m <message>] [--next <text>]
   elora log <ticket> <message> [--status <status>] [--next <text>]
   elora step <ticket> <sha>
@@ -136,6 +138,11 @@ async function run(argv: string[]): Promise<number | void> {
           ...history,
         ].join("\n"),
       );
+      return;
+    }
+    case "serve": {
+      expect(positionals, []);
+      console.log(`Elora dashboard: ${serve(elora).url}`);
       return;
     }
     case "move": {
