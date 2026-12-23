@@ -16,6 +16,7 @@ Manuel's single entry point to register and follow work across his client projec
 - `kinds/<kind>.md`: prompt templates for read-only runs (research, plan).
 - `tickets/<NNN-slug>/`: one directory per ticket: `ticket.json` (state), `request.md` (written once at capture, never rewritten), `<kind>-<n>.md` artifacts (never overwritten), `events.jsonl` (append-only history). Written only through the core.
 - `skill/elora/`: the skill that teaches any agent to use the CLI; linked into `~/.agents/skills/elora`.
+- `skill/<name>/` (the other seven): skills vendored unchanged from `backnotprop/pstack` at `9fa04c9`, MIT (`skill/LICENSE-pstack`); each linked into `~/.agents/skills/<name>` like `elora`.
 - `test/`: `bun test` tests against a temporary `ELORA_HOME`.
 
 ## Validation
