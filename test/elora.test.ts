@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Elora, Refused, type Context } from "../src/elora.ts";
@@ -142,6 +142,81 @@ describe("cli", () => {
     expect(cli(["show", "1"]).out).toContain("manuel  move inbox→todo");
   });
 
+  test("show prints the complete latest artifact of each kind and only names older runs", () => {
+    const { id } = capture();
+    const dir = join(home, "tickets", id);
+    const plan = "# Current plan\n\n1. Confirm the request.\n2. Ship the change.\n";
+    const research = "# Current research\n\n> The checkout is unavailable.\n\nKeep the stored evidence.";
+    for (const [name, body] of [
+      ["plan-1.md", "Superseded plan marker"],
+      ["plan-2.md", plan],
+      ["research-2.md", "Superseded research marker"],
+      ["research-10.md", research],
+    ] as const) {
+      writeFileSync(join(dir, name), body);
+    }
+    symlinkSync("unavailable.md", join(dir, "research-1.md"));
+
+    const { code, out } = cli(["show", id]);
+    expect(code).toBe(0);
+    expect(out).toContain(`plan-2.md\n${plan}`);
+    expect(out).toContain(`research-10.md\n${research}`);
+    expect(out).toContain("plan-1.md");
+    expect(out).toContain("research-1.md");
+    expect(out).toContain("research-2.md");
+    expect(out).not.toContain("Superseded plan marker");
+    expect(out).not.toContain("Superseded research marker");
+  });
+
+  test.each([
+    ["2 files", " source.txt | 5 +++++\n notes.md   | 3 ---\n 2 files changed, 5 insertions(+), 3 deletions(-)\n"],
+    ["3 files", " source.txt | 5 +++++\n image.png  | Bin 120 -> 238 bytes\n script.sh  | 0\n 3 archivos cambiados, 5 inserciones(+)\n"],
+    ["0 files", "commit bbbbbbb000000000000000000000000000000000\n\n    Empty commit referencing a previous stat:\n\n     source.txt | 5 +++++\n     1 file changed, 5 insertions(+)\n"],
+  ])("show reads stored steps with %s changed in the second step", (files, stat) => {
+    const request = "Keep the original request visible.";
+    const { id } = capture("Review the steps", request);
+    elora.log(id, "Context from the project", {}, agent);
+    const path = join(home, "unavailable-checkout");
+    const checkRun = join(home, "check-ran");
+    const check = `touch "${checkRun}"`;
+    writeFileSync(join(home, "registry/projects.json"), JSON.stringify([
+      { id: "respond-io", name: "Fixture", client: "simple-seguros", path, check },
+    ]));
+
+    const dir = join(home, "tickets", id);
+    const ticket = join(dir, "ticket.json");
+    const events = join(dir, "events.jsonl");
+    for (const step of [
+      {
+        ts: "2026-01-02T12:00:00Z",
+        sha: "aaaaaaa000000000000000000000000000000000",
+        exitCode: 0,
+        stat: " source.txt | 5 +++++\n 1 file changed, 5 insertions(+)\n",
+      },
+      { ts: "2026-01-01T12:00:00Z", sha: "bbbbbbb000000000000000000000000000000000", exitCode: 7, stat },
+    ]) {
+      appendFileSync(events, JSON.stringify({
+        type: "step", actor: agent.actor, cwd: path, check, outputTail: "", ...step,
+      }) + "\n");
+    }
+    const originalTicket = readFileSync(ticket, "utf8");
+    const originalEvents = readFileSync(events, "utf8");
+
+    const { code, out } = cli(["show", id]);
+    expect(code).toBe(0);
+    expect(out.match(/^Steps:\n((?:  .+\n)*)/m)?.[1]).toBe(
+      `  2026-01-02T12:00:00Z  aaaaaaa  pass  1 file changed\n` +
+      `  2026-01-01T12:00:00Z  bbbbbbb  fail  ${files} changed\n`,
+    );
+    expect(out).toContain(request);
+    const history = out.split("\nevents:\n")[1];
+    expect(history).toContain("agent:omp  log  Context from the project");
+    expect(history).not.toMatch(/\bstep\b|aaaaaaa|bbbbbbb/);
+    expect(existsSync(checkRun)).toBe(false);
+    expect(readFileSync(ticket, "utf8")).toBe(originalTicket);
+    expect(readFileSync(events, "utf8")).toBe(originalEvents);
+  });
+
   test("captures a ticket with the fix kind", () => {
     const captured = cli(["capture", "elora", "x", "--kind", "fix", "--body", "y"]);
     expect(captured.code).toBe(0);
@@ -217,6 +292,29 @@ describe("cli", () => {
       };
       return { path, caller, sha, state, step, ran, recorded, refuse };
     };
+
+    test("show does not invoke Git or checks with a registered checkout available", () => {
+      const f = fixture();
+      expect(f.step().code).toBe(0);
+      rmSync(f.ran);
+
+      const bin = join(home, "bin");
+      const gitRan = join(home, "git-ran");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "git"), '#!/bin/sh\n: > "$ELORA_SHOW_GIT_MARKER"\nexec "$ELORA_SHOW_REAL_GIT" "$@"\n', { mode: 0o755 });
+      const { code, out } = cli(["show", "1"], {
+        HOME: home,
+        XDG_CONFIG_HOME: home,
+        PATH: `${bin}:${process.env.PATH}`,
+        ELORA_SHOW_GIT_MARKER: gitRan,
+        ELORA_SHOW_REAL_GIT: Bun.which("git")!,
+      }, undefined, f.caller);
+
+      expect(code).toBe(0);
+      expect(out).toContain(`${f.sha.slice(0, 7)}  pass`);
+      expect(existsSync(gitRan)).toBe(false);
+      expect(existsSync(f.ran)).toBe(false);
+    });
 
     test.each(["~/project", "project", "~/alias"])("records a clean commit from outside %s without changing ticket state", (path) => {
       const f = fixture(passingCheck, path);
