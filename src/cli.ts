@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { defaultHome, Elora, HUMAN, isStatus, Refused, STATUSES, type Context, type Status, type Ticket } from "./elora.ts";
+import { defaultHome, Elora, HUMAN, isStatus, Refused, RUN_KINDS, STATUSES, type Context, type Status, type Ticket } from "./elora.ts";
 import { serve } from "./serve.ts";
 
 const USAGE = `elora: register and follow work across projects
@@ -12,6 +12,7 @@ Usage:
   elora move <ticket> <status> [-m <message>] [--next <text>]
   elora log <ticket> <message> [--status <status>] [--next <text>]
   elora step <ticket> <sha>
+  elora run <ticket> <${RUN_KINDS.join("|")}> [--skill <name>] [--max-cost <usd>]
   elora projects
 
 <ticket> is a number (12) or a full id (012-fix-quotes).
@@ -46,6 +47,27 @@ async function run(argv: string[]): Promise<number | void> {
     console.log(USAGE);
     return;
   }
+  const ctx: Context = { actor: process.env.ELORA_ACTOR || HUMAN, cwd: process.cwd() };
+  if (command === "run") {
+    const { positionals, values } = parseArgs({
+      args: rest, allowPositionals: true,
+      options: { skill: { type: "string" }, "max-cost": { type: "string" } },
+    });
+    const [ref, input] = expect(positionals, ["ticket", RUN_KINDS.join("|")]);
+    const kind = RUN_KINDS.find((kind) => kind === input);
+    if (!kind) throw new UsageError(`unsupported run kind ${input}; expected ${RUN_KINDS.join(", ")}`);
+    const cost = values["max-cost"]?.trim();
+    let maxCost: number | undefined;
+    if (cost !== undefined) {
+      maxCost = Number(cost);
+      if (!Number.isFinite(maxCost) || maxCost <= 0 || !/^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cost)) {
+        throw new UsageError("--max-cost must be a finite positive USD amount");
+      }
+    }
+    const elora = new Elora(defaultHome());
+    console.log(await elora.run(ref, kind, { skill: values.skill, maxCost }, ctx));
+    return;
+  }
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -60,7 +82,6 @@ async function run(argv: string[]): Promise<number | void> {
     },
   });
   const elora = new Elora(defaultHome());
-  const ctx: Context = { actor: process.env.ELORA_ACTOR || HUMAN, cwd: process.cwd() };
   const status = values.status === undefined ? undefined : parseStatus(values.status);
 
   switch (command) {
@@ -89,8 +110,9 @@ async function run(argv: string[]): Promise<number | void> {
           const files = statFileCount(e.stat);
           steps.push(`  ${e.ts}  ${e.sha.slice(0, 7)}  ${e.exitCode === 0 ? "pass" : "fail"}  ${files} file${files === 1 ? "" : "s"} changed`);
         } else {
+          const detail = e.type === "run" ? e.artifact ?? e.message : e.message;
           history.push(
-            `  ${e.ts}  ${e.actor}  ${e.type}${e.to ? ` ${e.from ?? ""}→${e.to}` : ""}${e.message ? `  ${e.message}` : ""}`,
+            `  ${e.ts}  ${e.actor}  ${e.type}${e.to ? ` ${e.from ?? ""}→${e.to}` : ""}${detail ? `  ${detail}` : ""}`,
           );
         }
       }

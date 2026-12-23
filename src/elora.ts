@@ -1,6 +1,10 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { runOmp } from "./omp.ts";
+
+export const RUN_KINDS = ["research", "plan", "fix"] as const;
+export type RunKind = (typeof RUN_KINDS)[number];
 
 export const STATUSES = ["inbox", "todo", "doing", "review", "blocked", "done"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -61,7 +65,11 @@ export type TicketEvent = {
   to?: Status;
   message?: string;
   cwd: string;
-} & ({ type: Exclude<EventType, "step"> } | ({ type: "step" } & StepEvidence));
+} & (
+  | { type: Exclude<EventType, "run" | "step"> }
+  | ({ type: "step" } & StepEvidence)
+  | ({ type: "run" } & ({ artifact: string; from: Status; to: "review" } | { artifact?: never; message: string }))
+);
 
 /** Who is acting and from where; every write records both. */
 export interface Context {
@@ -257,6 +265,70 @@ export class Elora {
     return exitCode;
   }
 
+  async run(ref: string, kind: RunKind, opts: { skill?: string; maxCost?: number }, ctx: Context): Promise<string> {
+    const id = this.resolve(ref);
+    const dir = join(this.ticketsDir, id);
+    // Comparing status alone misses a move away and back while OMP runs.
+    const lastMove = () => this.events(id).findLastIndex((event) => event.type === "move");
+    const event = { ...ctx, type: "run" as const };
+    const fail = (reason: unknown): never => {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      this.append(dir, { ...event, ts: now(), message });
+      throw new Refused(message);
+    };
+    const { cwd, prompt, move } = this.locked(() => {
+      const ticket = this.load(id);
+      if (ticket.status !== "doing" && ticket.status !== "review") {
+        throw new Refused(`cannot run ${id} in ${ticket.status}; expected doing or review`);
+      }
+      try {
+        const project = this.project(ticket.project);
+        const cwd = realpathSync(resolve(this.home, expandPath(project.path)));
+        const template = readFileSync(join(this.home, "kinds", `${kind}.md`), "utf8");
+        const files = this.artifactFiles(dir);
+        if (kind === "plan") {
+          const latest = files.findLastIndex((file) => file.kind === "research");
+          if (latest > 0) files.unshift(files.splice(latest, 1)[0]!);
+        }
+        const fields = {
+          ticket: id,
+          project: project.id,
+          request: readFileSync(join(dir, "request.md"), "utf8"),
+          artifacts: files.map(({ name }) => `### ${name}\n\n${readFileSync(join(dir, name), "utf8")}`).join("\n\n") || "(No previous artifacts.)",
+        };
+        const prompt = template.replace(/\{(ticket|project|request|artifacts)\}/g, (_, key: keyof typeof fields) => fields[key]);
+        return { cwd, prompt, move: lastMove() };
+      } catch (err) {
+        return fail(err);
+      }
+    });
+
+    let result: Uint8Array;
+    try {
+      result = await runOmp(cwd, this.ticketsDir, prompt, opts);
+      if (!/\S/u.test(new TextDecoder().decode(result))) throw new Error("omp returned no result");
+    } catch (err) {
+      return this.locked(() => fail(err));
+    }
+
+    return this.locked(() => {
+      const current = this.load(id);
+      const from = current.status;
+      if ((from !== "doing" && from !== "review") || move !== lastMove()) {
+        return fail(`ticket ${id} moved during the run (now ${from}); result discarded`);
+      }
+      const latest = this.artifactFiles(dir).findLast((file) => file.kind === kind);
+      const number = (latest?.n ?? 0) + 1;
+      const artifact = `${kind}-${number}.md`;
+      const ts = now();
+      writeFileSync(join(dir, artifact), result, { flag: "wx" });
+      Object.assign(current, { kind, status: "review", updated: ts });
+      this.save(dir, current);
+      this.append(dir, { ...event, ts, artifact, from, to: "review" });
+      return artifact;
+    });
+  }
+
   request(ref: string): string {
     return readFileSync(join(this.ticketsDir, this.resolve(ref), "request.md"), "utf8");
   }
@@ -264,15 +336,18 @@ export class Elora {
   /** Artifacts ordered by kind then run number, with a body only for the latest of each kind. */
   artifacts(ref: string): { name: string; body?: string }[] {
     const dir = join(this.ticketsDir, this.resolve(ref));
+    return this.artifactFiles(dir).map(({ name, kind }, i, files) =>
+      kind === files[i + 1]?.kind ? { name } : { name, body: readFileSync(join(dir, name), "utf8") },
+    );
+  }
+
+  private artifactFiles(dir: string): { name: string; kind: string; n: number }[] {
     return readdirSync(dir)
       .flatMap((name) => {
         const m = ARTIFACT.exec(name);
         return m ? [{ name, kind: m[1]!, n: Number(m[2]) }] : [];
       })
-      .sort((a, b) => a.kind.localeCompare(b.kind) || a.n - b.n)
-      .map(({ name, kind }, i, files) =>
-        kind === files[i + 1]?.kind ? { name } : { name, body: readFileSync(join(dir, name), "utf8") },
-      );
+      .sort((a, b) => a.kind.localeCompare(b.kind) || a.n - b.n);
   }
 
   events(ref: string): TicketEvent[] {
