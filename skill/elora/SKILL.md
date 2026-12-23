@@ -1,6 +1,6 @@
 ---
 name: elora
-description: Record work in Elora, Manuel's central ticket registry. Use to capture a request as a ticket, log what you did on a ticket, move it to review or blocked, or list open tickets. Also when the user says "toma el ticket", "registra esto", "pasa esto a elora", "qué tengo abierto" or names a ticket number.
+description: Record work in Elora, Manuel's central ticket registry. Use to capture a request as a ticket, log work or verify a commit on a ticket, move it to review or blocked, or list open tickets. Also when the user says "toma el ticket", "registra esto", "pasa esto a elora", "qué tengo abierto" or names a ticket number.
 ---
 # elora
 
@@ -20,6 +20,12 @@ Every command records who acted. Run every command with `ELORA_ACTOR=agent:<your
 - `elora log <ticket> "<why>" --status review` when Manuel has to look, or `--status blocked` when you cannot continue.
 
 `<ticket>` is the number (`12`) or the full id (`012-fix-quotes`).
+
+## Record a verified step
+
+Run `elora step <ticket> <sha>` from any directory. Use the full or unambiguous abbreviated hexadecimal commit ID for the registered project's current `HEAD`. The project must have a `check` in `registry/projects.json`, and its checkout must be clean: staged, unstaged and non-ignored untracked files prevent the check from running.
+
+Elora runs the check in the registered project directory. Checks are trusted local shell commands; the last 8 KiB of combined stdout and stderr are retained in ticket history. A failed check exits non-zero **and records** the result. If a prerequisite is missing, Elora refuses without running the check or adding a step entry. Neither outcome moves the ticket.
 
 ## Rules
 

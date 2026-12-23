@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Elora, Refused, type Context } from "../src/elora.ts";
@@ -122,8 +122,9 @@ test("list filters by status and project and hides done by default", () => {
 });
 
 describe("cli", () => {
-  const cli = (args: string[], env: Record<string, string> = {}, stdin?: string) => {
+  const cli = (args: string[], env: Record<string, string> = {}, stdin?: string, cwd?: string) => {
     const proc = Bun.spawnSync(["bun", join(REPO, "bin/elora.ts"), ...args], {
+      cwd,
       env: { ...process.env, ELORA_HOME: home, ELORA_ACTOR: "", ...env },
       stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
     });
@@ -145,5 +146,161 @@ describe("cli", () => {
     expect(cli(["move", "1"]).code).toBe(2);
     expect(cli(["list", "--status", "nope"]).code).toBe(2);
     expect(cli(["frobnicate"]).code).toBe(2);
+  });
+
+  describe("step", () => {
+    const passingCheck = `printf 'ran\\n' >> "$HOME/project/check-ran" && test -f source.txt && printf 'check passed\\n'`;
+    const git = (cwd: string, ...args: string[]) => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+      const proc = Bun.spawnSync(["git", ...args], {
+        cwd, env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      });
+      if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
+      return proc.stdout.toString();
+    };
+
+    const init = (path: string, content: string) => {
+      mkdirSync(path);
+      git(path, "init", "-q");
+      git(path, "config", "user.name", "Elora Fixture");
+      git(path, "config", "user.email", "fixture@example.test");
+      git(path, "config", "commit.gpgsign", "false");
+      writeFileSync(join(path, ".gitignore"), "check-ran\n");
+      writeFileSync(join(path, "source.txt"), content);
+      git(path, "add", ".");
+      git(path, "commit", "-qm", "Fixture commit");
+      return git(path, "rev-parse", "HEAD").trim();
+    };
+
+    const fixture = (check: string | null = passingCheck, registeredPath = "~/project") => {
+      const path = join(home, "project");
+      const caller = join(home, "caller");
+      mkdirSync(caller);
+      const sha = init(path, "fixture\n");
+      const { id } = capture();
+      writeFileSync(join(home, "registry/projects.json"), JSON.stringify([
+        { id: "respond-io", name: "Fixture", client: "simple-seguros", path: registeredPath, check: check ?? undefined },
+      ]));
+      const dir = join(home, "tickets", id);
+      const state = () => readFileSync(join(dir, "ticket.json"), "utf8");
+      const history = () => readFileSync(join(dir, "events.jsonl"), "utf8");
+      const previous = history();
+      const ran = join(path, "check-ran");
+      const step = (input = sha, ref = id, env: Record<string, string> = {}) =>
+        cli(["step", ref, input], { HOME: home, XDG_CONFIG_HOME: home, ELORA_ACTOR: agent.actor, ...env }, undefined, caller);
+      const recorded = () => {
+        const after = history();
+        expect(after.startsWith(previous)).toBe(true);
+        const lines = after.slice(previous.length).trimEnd().split("\n");
+        expect(lines).toHaveLength(1);
+        return JSON.parse(lines[0]!);
+      };
+      const refuse = (outcome: { code: number | null; err: string }, reason: RegExp) => {
+        expect(outcome.code).toBe(1);
+        expect(outcome.err).toMatch(reason);
+        expect(history()).toBe(previous);
+        expect(existsSync(ran)).toBe(false);
+      };
+      return { path, caller, sha, state, step, ran, recorded, refuse };
+    };
+
+    test.each(["~/project", "project"])("records a clean commit from outside %s without changing ticket state", (path) => {
+      const f = fixture(passingCheck, path);
+      writeFileSync(f.ran, "already ignored\n");
+      const state = f.state();
+      expect(f.step(f.sha.slice(0, 12), "1").code).toBe(0);
+      expect(f.recorded()).toEqual({
+        type: "step",
+        ts: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
+        actor: agent.actor,
+        cwd: realpathSync(f.caller),
+        sha: f.sha,
+        stat: git(f.path, "show", "--stat", f.sha, "--"),
+        check: passingCheck,
+        exitCode: 0,
+        outputTail: "check passed\n",
+      });
+      expect(f.state()).toBe(state);
+      expect(readFileSync(f.ran, "utf8")).toBe("already ignored\nran\n");
+    });
+
+    test("returns failure after recording the check exit code and diagnostic", () => {
+      const check = "printf 'fixture failed\\n' >&2; exit 7";
+      const f = fixture(check);
+      expect(f.step().code).toBeGreaterThan(0);
+      expect(f.recorded()).toMatchObject({ type: "step", sha: f.sha, check, exitCode: 7, outputTail: "fixture failed\n" });
+    });
+
+    test("retains only the bounded combined stdout and stderr tail", () => {
+      const f = fixture(
+        `printf 'early marker\\n'; awk 'BEGIN {for (i=0; i<50000; i++) printf "☃"}'; ` +
+        `printf '\\nfinal stdout\\n'; printf 'final stderr\\n' >&2`,
+      );
+      expect(f.step().code).toBe(0);
+      const { outputTail } = f.recorded();
+      expect(Buffer.byteLength(outputTail)).toBeLessThanOrEqual(8192);
+      expect(outputTail).not.toContain("early marker");
+      expect(outputTail.endsWith("final stdout\nfinal stderr\n")).toBe(true);
+    });
+
+    test.each(["staged", "unstaged", "untracked"])("refuses a %s change without running the check", (kind) => {
+      const f = fixture();
+      if (kind === "untracked") writeFileSync(join(f.path, "untracked.txt"), "new\n");
+      else {
+        writeFileSync(join(f.path, "source.txt"), "edited\n");
+        if (kind === "staged") {
+          git(f.path, "add", "source.txt");
+          writeFileSync(join(f.path, "source.txt"), "fixture\n");
+        }
+      }
+      f.refuse(f.step(), /dirty working tree/);
+    });
+
+    test("refuses older, absent, and non-SHA revisions without running the check", () => {
+      const f = fixture();
+      writeFileSync(join(f.path, "source.txt"), "second\n");
+      git(f.path, "commit", "-qam", "Second fixture commit");
+      f.refuse(f.step(), /not HEAD/);
+      f.refuse(f.step("0".repeat(f.sha.length)), /no commit matches/);
+      f.refuse(f.step("HEAD"), /hexadecimal commit SHA/);
+    });
+
+    test("refuses an unknown ticket", () => {
+      const f = fixture();
+      f.refuse(f.step(f.sha, "99"), /no ticket 99/);
+    });
+
+    test.each([null, " \t "])("refuses an absent or blank check (%j)", (check) => {
+      const f = fixture(check);
+      f.refuse(f.step(), /no configured check/);
+    });
+
+    test("refuses a project directory where Git cannot verify the commit", () => {
+      const f = fixture(passingCheck, "~/not-a-repo");
+      mkdirSync(join(home, "not-a-repo"));
+      f.refuse(f.step(), /git rev-parse.*failed/);
+    });
+
+    test("verifies the registered HEAD despite caller repository overrides", () => {
+      const f = fixture();
+      const other = join(home, "other");
+      init(other, "other fixture\n");
+      expect(f.step(f.sha, undefined, {
+        GIT_DIR: join(other, ".git"),
+        GIT_WORK_TREE: other,
+        GIT_INDEX_FILE: join(other, ".git/index"),
+      }).code).toBe(0);
+      expect(f.recorded()).toMatchObject({ type: "step", sha: f.sha, exitCode: 0 });
+    });
+
+    test("still refuses a staged change when the caller supplies a clean index", () => {
+      const f = fixture();
+      const cleanIndex = join(home, "clean-index");
+      cpSync(join(f.path, ".git/index"), cleanIndex);
+      writeFileSync(join(f.path, "source.txt"), "staged elsewhere\n");
+      git(f.path, "add", "source.txt");
+      writeFileSync(join(f.path, "source.txt"), "fixture\n");
+      f.refuse(f.step(f.sha, undefined, { GIT_INDEX_FILE: cleanIndex }), /dirty working tree/);
+    });
   });
 });

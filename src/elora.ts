@@ -1,5 +1,5 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { constants, homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 export const STATUSES = ["inbox", "todo", "doing", "review", "blocked", "done"] as const;
@@ -30,6 +30,7 @@ export interface Project {
   name: string;
   client: string;
   path: string;
+  check?: string;
 }
 
 export interface Ticket {
@@ -43,17 +44,24 @@ export interface Ticket {
   updated: string;
 }
 
-export type EventType = "capture" | "move" | "log" | "run";
+export type EventType = "capture" | "move" | "log" | "run" | "step";
 
-export interface TicketEvent {
+interface StepEvidence {
+  sha: string;
+  stat: string;
+  check: string;
+  exitCode: number;
+  outputTail: string;
+}
+
+export type TicketEvent = {
   ts: string;
   actor: string;
-  type: EventType;
   from?: Status;
   to?: Status;
   message?: string;
   cwd: string;
-}
+} & ({ type: Exclude<EventType, "step"> } | ({ type: "step" } & StepEvidence));
 
 /** Who is acting and from where; every write records both. */
 export interface Context {
@@ -205,6 +213,34 @@ export class Elora {
     });
   }
 
+  async step(ref: string, inputSha: string, ctx: Context): Promise<number> {
+    const ticket = this.get(ref);
+    const { id, check, path } = this.project(ticket.project);
+    if (!check?.trim()) throw new Refused(`project ${id} has no configured check`);
+    if (!/^[0-9a-f]{4,64}$/i.test(inputSha)) throw new Refused("provide a hexadecimal commit SHA");
+
+    const cwd = resolve(this.home, expandPath(path));
+    // Run in the registered checkout even when called from a Git hook or another repository.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const git = (...args: string[]) => projectGit(cwd, env, args);
+    const head = git("rev-parse", "--verify", "HEAD^{commit}").trim();
+    const hashes = git("rev-parse", `--disambiguate=${inputSha.toLowerCase()}`).trim();
+    if (!hashes) throw new Refused(`no commit matches ${inputSha} in project ${id}`);
+    if (hashes.includes("\n")) throw new Refused(`ambiguous commit SHA ${inputSha} in project ${id}`);
+    if (hashes !== head) throw new Refused(`${inputSha} is not HEAD of project ${id} (${head})`);
+    if (git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")) {
+      throw new Refused(`project ${id} has a dirty working tree`);
+    }
+    const stat = git("show", "--stat", "--no-color", head, "--");
+    const { exitCode, outputTail } = await runCheck(check, cwd, env);
+
+    this.locked(() => this.append(ticket.id, {
+      ts: now(), actor: ctx.actor, cwd: ctx.cwd, type: "step",
+      sha: head, stat, check, exitCode, outputTail,
+    }));
+    return exitCode;
+  }
+
   request(ref: string): string {
     return readFileSync(join(this.ticketsDir, this.resolve(ref), "request.md"), "utf8");
   }
@@ -284,6 +320,61 @@ export class Elora {
       rmSync(lock, { force: true });
     }
   }
+}
+
+function projectGit(cwd: string, env: NodeJS.ProcessEnv, args: string[]): string {
+  const action = `git ${args[0]} in ${cwd}`;
+  let proc;
+  try {
+    proc = Bun.spawnSync(["git", "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", ...args], {
+      cwd, env,
+    });
+  } catch (err) {
+    throw new Refused(`cannot run ${action}: ${err instanceof Error ? err.message : err}`);
+  }
+  if (proc.exitCode !== 0) throw new Refused(`${action} failed: ${proc.stderr.toString().trim()}`);
+  return proc.stdout.toString();
+}
+
+const CHECK_TAIL_BYTES = 8 * 1024;
+
+async function runCheck(check: string, cwd: string, env: NodeJS.ProcessEnv) {
+  // Merge descriptors before starting the command so its tail preserves write order.
+  let proc;
+  try {
+    proc = Bun.spawn(["/bin/sh", "-c", 'exec /bin/sh -c "$1" 2>&1', "elora step", check], {
+      cwd, env, stdin: "ignore", stdout: "pipe", stderr: "inherit",
+    });
+  } catch (err) {
+    throw new Refused(`cannot start check in ${cwd}: ${err instanceof Error ? err.message : err}`);
+  }
+
+  const tail = Buffer.allocUnsafe(CHECK_TAIL_BYTES);
+  let length = 0;
+  let end = 0;
+  for await (const data of proc.stdout) {
+    const chunk = data.subarray(-tail.length);
+    const first = Math.min(chunk.length, tail.length - end);
+    tail.set(chunk.subarray(0, first), end);
+    if (first < chunk.length) tail.set(chunk.subarray(first), 0);
+    end = (end + chunk.length) % tail.length;
+    length = Math.min(length + chunk.length, tail.length);
+  }
+  const exit = await proc.exited;
+  const signal = proc.signalCode;
+  const exitCode = signal === null ? exit : 128 + (typeof signal === "number" ? signal : constants.signals[signal]);
+  const bytes = length < tail.length ? tail.subarray(0, length)
+    : end === 0 ? tail : Buffer.concat([tail.subarray(end), tail.subarray(0, end)]);
+  const text = bytes.toString();
+  // Replacing invalid UTF-8 can expand the decoded text past the byte limit.
+  let excess = Buffer.byteLength(text) - tail.length;
+  let start = 0;
+  for (const char of text) {
+    if (excess <= 0) break;
+    excess -= Buffer.byteLength(char);
+    start += char.length;
+  }
+  return { exitCode, outputTail: text.slice(start) };
 }
 
 function readJson<T>(file: string): T {
