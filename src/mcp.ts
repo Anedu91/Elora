@@ -1,6 +1,6 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { Refused, statFileCount, type Context, type Elora } from "./elora.ts";
 
 const workflow = "Keep one request on one ticket until it is closed. Record updates and corrections as new entries on that ticket; the original request is never rewritten.";
@@ -51,21 +51,26 @@ export async function mcp(elora: Elora): Promise<void> {
   }
 
   server.setRequestHandler(ListToolsRequestSchema, () => {
-    const projects = elora.projects;
-    const choices = projects.map(({ id, client }) => `${id}: ${elora.client(client)?.name ?? client}`);
-    return { tools: [
-      tool("capture", "Capture a new request as an inbox ticket and return its ID.", {
-        project: projects.length ? {
-          ...text, enum: projects.map(({ id }) => id), description: `Project IDs and their clients: ${choices.join("; ")}.`,
-        } : { not: {}, description: "No projects are registered." },
-        title: text, body: text,
-      }, ["project", "title", "body"]),
-      tool("list", "List open tickets; use an existing ticket for work on the same request.", {}, []),
-      tool("show", "Read a ticket, its request, saved artifacts, step summaries and history. Does not run checks.",
-        { ticket }, ["ticket"]),
-      tool("log_update", "Append an update or correction. Optionally set the next action or move to review or blocked.",
-        { ticket, message: text, next: text, status: { ...text, enum: targets } }, ["ticket", "message"]),
-    ] };
+    try {
+      const projects = elora.projects;
+      const choices = projects.map(({ id, client }) => `${id}: ${elora.client(client)?.name ?? client}`);
+      return { tools: [
+        tool("capture", "Capture a new request as an inbox ticket and return its ID.", {
+          project: projects.length ? {
+            ...text, enum: projects.map(({ id }) => id), description: `Project IDs and their clients: ${choices.join("; ")}.`,
+          } : { not: {}, description: "No projects are registered." },
+          title: text, body: text,
+        }, ["project", "title", "body"]),
+        tool("list", "List open tickets; use an existing ticket for work on the same request.", {}, []),
+        tool("show", "Read a ticket, its request, saved artifacts, step summaries and history. Does not run checks.",
+          { ticket }, ["ticket"]),
+        tool("log_update", "Append an update or correction. Optionally set the next action or move to review or blocked.",
+          { ticket, message: text, next: text, status: { ...text, enum: targets } }, ["ticket", "message"]),
+      ] };
+    } catch (err) {
+      console.error("elora mcp: could not list tools", err);
+      throw new McpError(ErrorCode.InternalError, "Could not list Elora tools.");
+    }
   });
 
   server.setRequestHandler(CallToolRequestSchema, ({ params: { name, arguments: args = {} } }): CallToolResult => {
@@ -89,8 +94,15 @@ export async function mcp(elora: Elora): Promise<void> {
             if (event.type === "step") {
               const { ts, actor, sha, exitCode, stat } = event;
               steps.push({ ts, actor, sha, result: exitCode === 0 ? "pass" : "fail", files: statFileCount(stat) });
+              continue;
+            }
+            const { ts, actor, type, from, to } = event;
+            if (type === "run") {
+              const { artifact } = event;
+              if (artifact === undefined) history.push({ ts, actor, type, message: "Read-only run failed; no artifact was saved." });
+              else history.push({ ts, actor, type, from, to, artifact });
             } else {
-              history.push(event);
+              history.push({ ts, actor, type, from, to, message: event.message });
             }
           }
           return result({ ticket, request: elora.request(id), artifacts: elora.artifacts(id), steps, history });
@@ -109,8 +121,9 @@ export async function mcp(elora: Elora): Promise<void> {
           throw new Refused(`unknown tool ${name}`);
       }
     } catch (err) {
-      if (!(err instanceof Refused)) throw err;
-      return { isError: true, content: [{ type: "text", text: err.message }] };
+      if (err instanceof Refused) return { isError: true, content: [{ type: "text", text: err.message }] };
+      console.error("elora mcp: tool call failed", err);
+      return { isError: true, content: [{ type: "text", text: "Could not complete the Elora tool call." }] };
     }
   });
 

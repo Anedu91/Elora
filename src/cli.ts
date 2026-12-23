@@ -29,14 +29,14 @@ export async function main(argv: string[]): Promise<number> {
     return (await run(argv)) ?? 0;
   } catch (err) {
     if (err instanceof Refused) {
-      console.error(`elora: ${err.message}`);
+      console.error(`elora: ${terminalText(err.message, true)}`);
       return 1;
     }
     if (
       err instanceof UsageError ||
       (err instanceof Error && "code" in err && String(err.code).startsWith("ERR_PARSE_ARGS"))
     ) {
-      console.error(`elora: ${err.message}\n\n${USAGE}`);
+      console.error(`elora: ${terminalText(err.message, true)}\n\n${USAGE}`);
       return 2;
     }
     throw err;
@@ -124,7 +124,7 @@ async function run(argv: string[]): Promise<number | void> {
         }
       }
       const artifacts = elora.artifacts(ref);
-      console.log(
+      console.log(terminalText(
         [
           `${ticket.id}  [${ticket.status}]`,
           `project  ${project.id} (${client?.name ?? project.client}${client?.surface ? `, via ${client.surface}` : ""})`,
@@ -144,7 +144,8 @@ async function run(argv: string[]): Promise<number | void> {
           "events:",
           ...history,
         ].join("\n"),
-      );
+        true,
+      ));
       return;
     }
     case "serve": {
@@ -208,7 +209,20 @@ function printTable(tickets: Ticket[]): void {
   ]);
 }
 
+function terminalText(value: string, multiline = false): string {
+  const controls = multiline ? /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g : /\p{Cc}/gu;
+  return value.replace(controls, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
+}
+
 function printRows(rows: string[][]): void {
-  const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)));
+  const widths = rows[0]!.map((_, i) => {
+    let width = 0;
+    for (const row of rows) {
+      const cell = terminalText(row[i]!);
+      row[i] = cell;
+      width = Math.max(width, cell.length);
+    }
+    return width;
+  });
   for (const row of rows) console.log(row.map((cell, i) => cell.padEnd(widths[i]!)).join("  ").trimEnd());
 }
