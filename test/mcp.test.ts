@@ -14,21 +14,24 @@ const request = { project: "studio", title: "Repair the invoice", body: "The inv
 const ticketId = "001-repair-the-invoice";
 const app = "Connector Test";
 let home: string;
-let check: string;
+let checkout: string;
+let marker: string;
 let env: Record<string, string>;
 let client: Client | undefined;
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "elora-mcp-"));
   env = { ELORA_HOME: home, ELORA_ACTOR: HUMAN, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
-  check = `touch "${join(home, "check-ran")}"`;
+  checkout = join(home, "studio");
+  marker = join(home, "check-ran");
+  const check = `touch "${marker}" && printf '%s\\n' 'Unpublished check output.'; exit 7`;
   mkdirSync(join(home, "registry"));
   mkdirSync(join(home, "kinds"));
   writeFileSync(join(home, "registry", "clients.json"), JSON.stringify([
     { id: "north", name: "North Studio", surface: null }, { id: "south", name: "South Co", surface: null },
   ]));
   writeFileSync(join(home, "registry", "projects.json"), JSON.stringify([
-    { id: "studio", client: "north", name: "Studio", path: home, check },
+    { id: "studio", client: "north", name: "Studio", path: checkout, check },
     { id: "mobile", client: "south", name: "Mobile", path: home },
   ]));
 });
@@ -89,7 +92,7 @@ test("discovers the ticket workflow and validates capture projects", async () =>
   const project = tools.find(tool => tool.name === "capture")?.inputSchema.properties?.project;
   expect(project).toMatchObject({ enum: ["studio", "mobile"], description: expect.stringContaining("studio: North Studio; mobile: South Co") });
   await refuse(client, "capture", { ...request, project: "unregistered" }, "unknown project unregistered");
-  expect(existsSync(join(home, "tickets"))).toBe(false);
+  expect(await data(client, "list")).toEqual({ tickets: [] });
 });
 
 test("captures once, reads saved evidence, and shares tickets with the CLI and dashboard", async () => {
@@ -102,12 +105,22 @@ test("captures once, reads saved evidence, and shares tickets with the CLI and d
   writeFileSync(join(dir, "research-2.md"), "Superseded research.");
   writeFileSync(join(dir, "research-10.md"), "Current research.");
   writeFileSync(join(dir, "plan-1.md"), "Saved plan.");
-  const ts = "2026-01-02T12:00:00Z";
-  const sha = "a".repeat(40);
-  appendFileSync(join(dir, "events.jsonl"), JSON.stringify({
-    type: "step", ts, actor: "agent:builder", cwd: home, sha, check, exitCode: 7,
-    stat: " invoice.ts | 3 +++\n 1 file changed\n", outputTail: "Unpublished check output.",
-  }) + "\n");
+  mkdirSync(checkout);
+  const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args: string[]) => {
+    const proc = Bun.spawnSync(["git", ...args], { cwd: checkout, env: gitEnv });
+    if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`);
+    return proc.stdout.toString();
+  };
+  git("init", "-q", "--template=");
+  writeFileSync(join(checkout, "invoice.ts"), "export const total = 42;\n");
+  git("add", "invoice.ts");
+  git("-c", "user.name=Elora Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Invoice fixture");
+  const sha = git("rev-parse", "HEAD").trim();
+  expect(await elora.step(ticketId, sha, { actor: "agent:builder", cwd: home })).toBe(7);
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  const ts = elora.events(ticketId).at(-1)?.ts;
   const beforeShow = saved(dir);
   const summary = { id: ticketId, title: request.title, status: "inbox", project: "studio" };
   const closed = elora.capture({ ...request, title: "Closed request" }, human);
@@ -122,7 +135,7 @@ test("captures once, reads saved evidence, and shares tickets with the CLI and d
     history: [expect.objectContaining({ type: "capture", actor: `agent:${app}`, to: "inbox" })],
   });
   expect(saved(dir)).toEqual(beforeShow);
-  expect(existsSync(join(home, "check-ran"))).toBe(false);
+  expect(existsSync(marker)).toBe(false);
 
   expect(cli("list")).toContain(ticketId);
   const server = serve(elora, 0);
