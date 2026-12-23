@@ -84,8 +84,8 @@ async function run(argv: string[]): Promise<number | void> {
       const history: string[] = [];
       for (const e of elora.events(ref)) {
         if (e.type === "step") {
-          const files = /(?:^|\n) (\d+) files? changed(?:,[^\n]*)?\n?$/.exec(e.stat)?.[1] ?? "0";
-          steps.push(`  ${e.ts}  ${e.sha.slice(0, 7)}  ${e.exitCode === 0 ? "pass" : "fail"}  ${files} file${files === "1" ? "" : "s"} changed`);
+          const files = statFileCount(e.stat);
+          steps.push(`  ${e.ts}  ${e.sha.slice(0, 7)}  ${e.exitCode === 0 ? "pass" : "fail"}  ${files} file${files === 1 ? "" : "s"} changed`);
         } else {
           history.push(
             `  ${e.ts}  ${e.actor}  ${e.type}${e.to ? ` ${e.from ?? ""}→${e.to}` : ""}${e.message ? `  ${e.message}` : ""}`,
@@ -159,6 +159,19 @@ function expect<const N extends readonly string[]>(positionals: string[], names:
 function parseStatus(value: string): Status {
   if (!isStatus(value)) throw new UsageError(`unknown status ${value}; known: ${STATUSES.join(", ")}`);
   return value;
+}
+
+function statFileCount(stat: string): number {
+  // Count the file rows above the summary using Git's locale-independent separator.
+  const summary = /(?:^|\n) \S[^\n]*\n?$/.exec(stat);
+  let files = 0;
+  for (let end = summary?.index ?? 0; end > 0;) {
+    const start = stat.lastIndexOf("\n", end - 1) + 1;
+    if (stat[start] !== " " || stat.lastIndexOf(" | ", end - 1) < start) break;
+    files++;
+    end = start - 1;
+  }
+  return files;
 }
 
 function printTable(tickets: Ticket[]): void {

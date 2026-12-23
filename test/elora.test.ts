@@ -170,7 +170,8 @@ describe("cli", () => {
 
   test.each([
     ["2 files", " source.txt | 5 +++++\n notes.md   | 3 ---\n 2 files changed, 5 insertions(+), 3 deletions(-)\n"],
-    ["0 files", "commit bbbbbbb000000000000000000000000000000000\n\n    Empty commit\n"],
+    ["3 files", " source.txt | 5 +++++\n image.png  | Bin 120 -> 238 bytes\n script.sh  | 0\n 3 archivos cambiados, 5 inserciones(+)\n"],
+    ["0 files", "commit bbbbbbb000000000000000000000000000000000\n\n    Empty commit referencing a previous stat:\n\n     source.txt | 5 +++++\n     1 file changed, 5 insertions(+)\n"],
   ])("show reads stored steps with %s changed in the second step", (files, stat) => {
     const request = "Keep the original request visible.";
     const { id } = capture("Review the steps", request);
