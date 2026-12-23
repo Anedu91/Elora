@@ -10,7 +10,7 @@
     h1, h2, h3 { margin: 0 0 .5rem; line-height: 1.2; overflow-wrap: anywhere; }
     h1 + p { margin: 0; }
     .filters { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin: 1.5rem 0; }
-    select, button { font: inherit; }
+    select, button, textarea { font: inherit; }
     select { max-width: 100%; padding: .3rem; }
     main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1.5rem; }
     #overview h2 { text-transform: capitalize; font-size: 1.15rem; }
@@ -27,6 +27,9 @@
     aside section { margin-top: 1.25rem; }
     aside h3 { font-size: 1rem; }
     aside button { width: auto; margin-top: .5rem; }
+    fieldset { margin: 0; min-width: 0; border: 1px solid GrayText; border-radius: .5rem; }
+    aside form { margin-top: .75rem; }
+    textarea { display: block; box-sizing: border-box; width: 100%; }
     pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: ButtonFace; border-radius: .25rem; }
     @media (max-width: 52rem) { main { grid-template-columns: minmax(0, 1fr); } }
   </style>
@@ -34,7 +37,7 @@
 <body>
   <header>
     <h1>Elora tickets</h1>
-    <p>Local, read-only dashboard</p>
+    <p>Local ticket dashboard</p>
   </header>
   <div class="filters">
     <label>Project <select id="project"><option value="">All projects</option></select></label>
@@ -118,7 +121,8 @@
       button.setAttribute('aria-current', 'true');
       detail.replaceChildren(text('p', 'Loading ticket…'));
       try {
-        const { ticket, request, artifacts, steps } = await read('/api/tickets/' + encodeURIComponent(id));
+        const url = '/api/tickets/' + encodeURIComponent(id);
+        const { ticket, request, artifacts, steps, allowedMoves } = await read(url);
         if (version !== detailVersion) return;
         const title = text('h2', ticket.title);
         title.tabIndex = -1;
@@ -129,6 +133,62 @@
           clearDetail();
           current?.focus();
         });
+        const actions = document.createElement('fieldset');
+        actions.append(text('legend', 'Ticket actions'));
+        const feedback = document.createElement('div');
+        feedback.setAttribute('role', 'alert');
+
+        async function update(action, body) {
+          actions.disabled = true;
+          feedback.textContent = '';
+          try {
+            const response = await fetch(url + '/' + action, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            });
+            if (!response.ok) {
+              const { error } = await response.json();
+              if (version === detailVersion) feedback.textContent = error;
+              return;
+            }
+            await loadTickets();
+            if (version === detailVersion) {
+              const current = overview.querySelector('[aria-current]');
+              if (current) await loadDetail(id, current);
+            }
+          } catch {
+            if (version === detailVersion) feedback.textContent = 'Could not save the change.';
+          } finally {
+            actions.disabled = false;
+          }
+        }
+
+        for (const status of allowedMoves) {
+          const label = status === 'done' ? 'Close'
+            : ticket.status === 'review' && status === 'doing' ? 'Approve'
+            : 'Move to ' + status[0].toUpperCase() + status.slice(1);
+          const move = text('button', label);
+          move.type = 'button';
+          move.addEventListener('click', () => update('move', { status }));
+          actions.append(move);
+        }
+        const form = document.createElement('form');
+        const noteLabel = text('label', 'Note');
+        const note = document.createElement('textarea');
+        note.required = true;
+        noteLabel.append(note);
+        const save = text('button', 'Save note');
+        save.type = 'submit';
+        form.append(noteLabel, save);
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          update('log', { message: note.value });
+        });
+        actions.append(form);
+        const actionSection = document.createElement('section');
+        actionSection.append(actions, feedback);
+
         const requestSection = document.createElement('section');
         requestSection.append(text('h3', 'Request'), text('pre', request));
         const artifactSection = document.createElement('section');
@@ -141,7 +201,7 @@
         for (const { sha, result, stat } of steps) {
           stepSection.append(text('strong', result === 'pass' ? 'Pass' : 'Fail'), ' · ', text('code', sha), text('pre', stat));
         }
-        detail.replaceChildren(title, back, requestSection, artifactSection, stepSection);
+        detail.replaceChildren(title, text('p', 'Status: ' + ticket.status), back, actionSection, requestSection, artifactSection, stepSection);
         title.focus();
       } catch {
         if (version === detailVersion) detail.replaceChildren(text('p', 'Could not load ticket.'));
