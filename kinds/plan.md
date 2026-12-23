@@ -11,9 +11,11 @@ Request:
 Previous artifacts of this ticket (the latest research, if any, comes first):
 {artifacts}
 
-Write a plan that meets the request and nothing more. Do not try to modify any file.
-Answer with:
-- plan: files it touches, approach, risks.
-- verification: how each part of the request will be proven done.
-- questions: anything that blocks the plan.
-- next: one concrete action.
+Inspect the project and plan only what the request needs. Do not edit any files or write artifacts.
+Answer with these six sections:
+- **Intent**: what the change should achieve, in one sentence.
+- **Slice**: the smallest change that proves that intent.
+- **Done when**: one to three observable checks.
+- **Not now**: what this slice leaves out.
+- **Next slices**: titles only.
+- **Questions**: at most three. If more are needed, say this is a new intent instead of listing more.
