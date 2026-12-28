@@ -245,27 +245,37 @@ describe("cli", () => {
       runtime = mkdtempSync(join(tmpdir(), "elora-fake-omp-"));
       const source = join(runtime, "fake.ts");
       writeFileSync(source, String.raw`
-        import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+        import { appendFileSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
         import { dirname, join } from "node:path";
         const home = process.env.ELORA_HOME!;
         const args = process.argv.slice(2);
         const verifyWritesDenied = () => {
-          const denied = (file: string) => {
-            try { writeFileSync(file, "fixture write"); } catch (err) {
+          const denied = (operation: () => void, description: string, undo?: () => void) => {
+            try { operation(); } catch (err) {
               if (err.code === "EPERM" || err.code === "EACCES") return;
               throw err;
             }
-            throw new Error("sandbox allowed a write to " + file);
+            undo?.();
+            throw new Error("sandbox allowed " + description);
           };
           for (const file of [join(home, "project-path", "source.txt"), process.env.FAKE_REQUEST!]) {
             for (const path of [file, realpathSync(file)]) {
-              denied(path);
-              denied(join(dirname(path), "sandbox-marker"));
+              denied(() => writeFileSync(path, "fixture write"), "an overwrite of " + path);
+              denied(() => writeFileSync(join(dirname(path), "sandbox-marker"), "fixture write"), "file creation beside " + path);
             }
+          }
+          for (const anchor of JSON.parse(process.env.FAKE_ANCHORS!)) {
+            const moved = anchor + "-relocated";
+            denied(() => renameSync(anchor, moved), "a rename of " + anchor, () => renameSync(moved, anchor));
           }
         };
         if (args[0] === "fixture-child") {
           verifyWritesDenied();
+          process.exit(0);
+        }
+        if (args[0] === "hold-output") {
+          const response = await fetch(process.env.FAKE_HOLD_OUTPUT!);
+          if (!response.ok) throw new Error("fixture output holder failed");
           process.exit(0);
         }
         appendFileSync(join(home, "omp.jsonl"), JSON.stringify(args) + "\n");
@@ -289,6 +299,9 @@ describe("cli", () => {
             const config = args.find(arg => arg.startsWith("--config="));
             const overlay = config ? Bun.YAML.parse(readFileSync(config.slice(9), "utf8")) : null;
             writeFileSync(join(home, "launch.json"), JSON.stringify({ args, cwd: process.cwd(), prompt, overlay }));
+            if (process.env.FAKE_HOLD_OUTPUT) {
+              await Bun.spawn(["omp", "hold-output"], { stdout: "inherit", stderr: "inherit" }).exited;
+            }
             if (process.env.FAKE_RENDEZVOUS) {
               const response = await fetch(process.env.FAKE_RENDEZVOUS);
               if (!response.ok) throw new Error("fixture rendezvous failed");
@@ -314,13 +327,14 @@ describe("cli", () => {
 
     const fixture = ({ harness, inInbox = false }: { harness?: string; inInbox?: boolean } = {}) => {
       const { id } = capture("Investigate the project", "Investigate the issue.\n--hook @surprise.md\nKeep {artifacts} literal.");
-      const cwd = join(home, "project");
+      const parent = join(home, "project-parent");
+      const cwd = join(parent, "project");
       const caller = join(home, "caller");
       const bin = join(home, "bin");
       const record = join(home, "launch.json");
       const invocations = join(home, "omp.jsonl");
       const dir = join(home, "tickets", id);
-      for (const path of [cwd, caller, bin]) mkdirSync(path);
+      for (const path of [parent, cwd, caller, bin]) mkdirSync(path);
       symlinkSync(cwd, join(home, "project-path"));
       writeFileSync(join(home, "registry/projects.json"), JSON.stringify([
         { id: "respond-io", name: "Fixture", client: "simple-seguros", path: "./project-path", harness },
@@ -500,17 +514,22 @@ describe("cli", () => {
       expect(elora.events(f.id).at(-1)).toMatchObject({ type: "run", cwd: realpathSync(f.cwd) });
     });
 
-    runTest("allows local helpers but denies project and ticket writes by OMP and its child", () => {
+    runTest("allows local helpers but denies writes and ancestor renames by OMP and its child", () => {
       const f = fixture();
       const source = join(f.cwd, "source.txt");
       writeFileSync(source, "project source\n");
       const tickets = join(home, "tickets");
-      const data = join(home, "ticket-data");
+      const ticketParent = join(home, "ticket-parent");
+      const data = join(ticketParent, "ticket-data");
+      mkdirSync(ticketParent);
       renameSync(tickets, data);
       symlinkSync(data, tickets);
       const request = f.read("request.md");
       const history = elora.events(f.id);
-      expect(f.run(["1", "plan", "--skill", "guide"], { FAKE_REQUEST: join(f.dir, "request.md") }))
+      expect(f.run(["1", "plan", "--skill", "guide"], {
+        FAKE_REQUEST: join(f.dir, "request.md"),
+        FAKE_ANCHORS: JSON.stringify([join(home, "project-parent"), realpathSync(ticketParent), home]),
+      }))
         .toMatchObject({ code: 0, out: "plan-1.md\n", err: "" });
       expect(readFileSync(source, "utf8")).toBe("project source\n");
       expect(readdirSync(f.cwd)).toEqual(["source.txt"]);
@@ -579,34 +598,42 @@ describe("cli", () => {
       ]);
     });
 
-    runTest("records Ctrl+C once and leaves ticket state and artifacts alone", async () => {
+    runTest("records Ctrl+C without waiting for a descendant that inherited OMP's output pipes", async () => {
       const f = fixture();
       const original = f.read("ticket.json");
       const ready = Promise.withResolvers<void>();
-      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+      const release = Promise.withResolvers<void>();
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
         ready.resolve();
-        // Keep the fake waiting for a response until Elora cancels it.
-        return new Response(new ReadableStream());
+        await release.promise;
+        return new Response();
       } });
-      const child = f.start({ FAKE_RENDEZVOUS: server.url.href });
+      const child = f.start({ FAKE_HOLD_OUTPUT: server.url.href });
       const stderr = new Response(child.stderr).text();
+      // Bound a hung CLI so the fixture can release the helper even if cancellation fails.
+      const timeout = Promise.withResolvers<never>();
+      AbortSignal.timeout(2500).addEventListener("abort",
+        () => timeout.reject(new Error("run did not finish while the helper held its pipes")), { once: true });
       try {
         await Promise.race([
-          ready.promise,
+          timeout.promise, ready.promise,
           child.exited.then(async () => { throw new Error(`run ended before cancellation: ${await stderr}`); }),
         ]);
         child.kill("SIGINT");
-        const [code, err, out] = await Promise.all([child.exited, stderr, new Response(child.stdout).text()]);
+        const [code, err, out] = await Promise.race([
+          timeout.promise, Promise.all([child.exited, stderr, new Response(child.stdout).text()]),
+        ]);
         expect({ code, err, out }).toMatchObject({ code: 1, err: expect.stringContaining("cancelled (SIGINT)"), out: "" });
+        expect(f.read("ticket.json")).toBe(original);
+        expect(f.artifactNames()).toEqual([]);
+        expect(elora.events(f.id).slice(3)).toMatchObject([
+          { type: "run", message: expect.stringContaining("cancelled (SIGINT)") },
+        ]);
       } finally {
+        release.resolve();
         server.stop(true);
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       }
-      expect(f.read("ticket.json")).toBe(original);
-      expect(f.artifactNames()).toEqual([]);
-      expect(elora.events(f.id).slice(3)).toMatchObject([
-        { type: "run", message: expect.stringContaining("cancelled (SIGINT)") },
-      ]);
     });
   });
 

@@ -1,11 +1,27 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 const SANDBOX = "/usr/bin/sandbox-exec";
-const PROFILE = `(version 1)
+
+function sandboxCommand(binary: string, paths: string[]): string[] {
+  const roots = new Set(paths);
+  const anchors = new Set<string>();
+  // Moving an ancestor would move a protected tree out of the path-based profile.
+  for (const root of roots) {
+    for (let parent = dirname(root); !anchors.has(parent); parent = dirname(parent)) anchors.add(parent);
+  }
+  const parameters: string[] = [];
+  const match = (kind: "literal" | "subpath", entries: Set<string>) => Array.from(entries, (path) => {
+    const name = `PATH_${parameters.length / 2}`;
+    parameters.push("-D", `${name}=${path}`);
+    return `(${kind} (param "${name}"))`;
+  }).join(" ");
+  const profile = `(version 1)
 (allow default)
-(deny file-write*
-  (subpath (param "PROJECT")) (subpath (param "PROJECT_REAL"))
-  (subpath (param "TICKETS")) (subpath (param "TICKETS_REAL")))`;
+(deny file-write* ${match("subpath", roots)})
+(deny file-write-unlink file-write-create ${match("literal", anchors)})`;
+  return [SANDBOX, "-p", profile, ...parameters, binary];
+}
 
 export async function runOmp(
   project: string, tickets: string, prompt: string, options: { skill?: string; maxCost?: number },
@@ -19,9 +35,8 @@ export async function runOmp(
     throw new Error("cannot start omp safely: macOS sandbox-exec is unavailable");
   }
   const cwd = realpathSync(project);
-  const command = [SANDBOX, "-p", PROFILE,
-    "-D", `PROJECT=${project}`, "-D", `PROJECT_REAL=${cwd}`,
-    "-D", `TICKETS=${tickets}`, "-D", `TICKETS_REAL=${realpathSync(tickets)}`, binary];
+  const ticketsPath = resolve(tickets);
+  const command = sandboxCommand(binary, [project, cwd, ticketsPath, realpathSync(ticketsPath)]);
   const abort = new AbortController();
   const cancel = () => abort.abort(new Error("omp run cancelled (SIGINT)"));
   process.on("SIGINT", cancel);
@@ -56,10 +71,12 @@ async function invoke(command: string[], cwd: string, args: string[], signal: Ab
   } catch (err) {
     throw new Error(`cannot start omp in ${cwd}: ${err instanceof Error ? err.message : err}`);
   }
+  // A descendant can still hold the pipes after the direct child is killed.
+  const readPipe = (pipe: ReadableStream<Uint8Array>) =>
+    new Response(pipe.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal }));
   const [output, stderr, code] = await Promise.all([
-    new Response(proc.stdout).bytes(), new Response(proc.stderr).text(), proc.exited,
-  ]);
-  signal.throwIfAborted();
+    readPipe(proc.stdout).bytes(), readPipe(proc.stderr).text(), proc.exited,
+  ]).finally(() => signal.throwIfAborted());
   if (code !== 0 || proc.signalCode !== null) {
     const exit = proc.signalCode === null ? `exit ${code}` : `signal ${proc.signalCode}`;
     const diagnostic = stderr.trim();
