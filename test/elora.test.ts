@@ -245,7 +245,7 @@ describe("cli", () => {
       runtime = mkdtempSync(join(tmpdir(), "elora-fake-omp-"));
       const source = join(runtime, "fake.ts");
       writeFileSync(source, String.raw`
-        import { appendFileSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+        import { appendFileSync, chmodSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
         import { dirname, join } from "node:path";
         const home = process.env.ELORA_HOME!;
         const args = process.argv.slice(2);
@@ -267,6 +267,8 @@ describe("cli", () => {
           for (const anchor of JSON.parse(process.env.FAKE_ANCHORS!)) {
             const moved = anchor + "-relocated";
             denied(() => renameSync(anchor, moved), "a rename of " + anchor, () => renameSync(moved, anchor));
+            const mode = statSync(anchor).mode & 0o7777;
+            denied(() => chmodSync(anchor, mode & ~0o100), "a permission change on " + anchor, () => chmodSync(anchor, mode));
           }
         };
         if (args[0] === "fixture-child") {
@@ -516,7 +518,7 @@ describe("cli", () => {
       expect(elora.events(f.id).at(-1)).toMatchObject({ type: "run", cwd: realpathSync(f.cwd) });
     });
 
-    runTest("allows local helpers but denies writes and renames of ancestors and intermediate links", () => {
+    runTest("allows local helpers but denies writes, renames, and permission changes on protected paths", () => {
       const f = fixture();
       const source = join(f.cwd, "source.txt");
       writeFileSync(source, "project source\n");

@@ -34,7 +34,7 @@ function anchorEntries(path: string, anchors: Set<string>): void {
 function sandboxCommand(binary: string, paths: string[]): string[] {
   const roots = new Set(paths);
   const anchors = new Set(["/"]);
-  // A move or replacement of any entry in either resolution chain can change where a root points.
+  // Keep each entry in the resolution chains in place and searchable without fencing sibling trees.
   for (const root of roots) anchorEntries(root, anchors);
   const parameters: string[] = [];
   const match = (kind: "literal" | "subpath", entries: Set<string>) => Array.from(entries, (path) => {
@@ -44,8 +44,9 @@ function sandboxCommand(binary: string, paths: string[]): string[] {
   }).join(" ");
   const profile = `(version 1)
 (allow default)
-(deny file-write* ${match("subpath", roots)})
-(deny file-write-unlink file-write-create ${match("literal", anchors)})`;
+(deny file-write*
+  ${match("subpath", roots)}
+  ${match("literal", anchors)})`;
   return [SANDBOX, "-p", profile, ...parameters, binary];
 }
 
