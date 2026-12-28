@@ -35,6 +35,7 @@ export interface Project {
   client: string;
   path: string;
   check?: string;
+  harness?: string;
 }
 
 export interface Ticket {
@@ -277,7 +278,7 @@ export class Elora {
   async run(ref: string, kind: RunKind, opts: { skill?: string; maxCost?: number }, ctx: Context): Promise<string> {
     const id = this.resolve(ref);
     const dir = join(this.ticketsDir, id);
-    // Comparing status alone misses a move away and back while OMP runs.
+    // Comparing status alone misses a move away and back during the run.
     const lastMove = () => this.events(id).findLastIndex((event) => event.type === "move");
     const event = { ...ctx, type: "run" as const };
     const fail = (reason: unknown): never => {
@@ -285,14 +286,17 @@ export class Elora {
       this.append(dir, { ...event, ts: now(), message });
       throw new Refused(message);
     };
-    const { cwd, prompt, move } = this.locked(() => {
+    const { runHarness, cwd, prompt, move } = this.locked(() => {
       const ticket = this.load(id);
       if (ticket.status !== "doing" && ticket.status !== "review") {
         throw new Refused(`cannot run ${id} in ${ticket.status}; expected doing or review`);
       }
       try {
         const project = this.project(ticket.project);
-        const cwd = realpathSync(resolve(this.home, expandPath(project.path)));
+        const harness = project.harness === undefined ? "omp" : project.harness;
+        const runHarness = harness === "omp" ? runOmp : undefined;
+        if (!runHarness) throw new Refused(`unsupported harness ${JSON.stringify(harness)} for project ${project.id}; expected "omp"`);
+        const cwd = resolve(this.home, expandPath(project.path));
         const template = readFileSync(join(this.home, "kinds", `${kind}.md`), "utf8");
         const files = this.artifactFiles(dir);
         if (kind === "plan") {
@@ -306,7 +310,7 @@ export class Elora {
           artifacts: files.map(({ name }) => `### ${name}\n\n${readFileSync(join(dir, name), "utf8")}`).join("\n\n") || "(No previous artifacts.)",
         };
         const prompt = template.replace(/\{(ticket|project|request|artifacts)\}/g, (_, key: keyof typeof fields) => fields[key]);
-        return { cwd, prompt, move: lastMove() };
+        return { runHarness, cwd, prompt, move: lastMove() };
       } catch (err) {
         return fail(err);
       }
@@ -314,8 +318,7 @@ export class Elora {
 
     let result: Uint8Array;
     try {
-      result = await runOmp(cwd, this.ticketsDir, prompt, opts);
-      if (!/\S/u.test(new TextDecoder().decode(result))) throw new Error("omp returned no result");
+      result = await runHarness(cwd, this.ticketsDir, prompt, opts);
     } catch (err) {
       return this.locked(() => fail(err));
     }

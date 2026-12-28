@@ -8,8 +8,9 @@ Manuel's single entry point to register and follow work across his client projec
 - Execute `./bin/elora.ts <command>` directly, or use `elora <command>` after `bun link` (from this folder). For `run`, do not prefix the executable with plain `bun`: the executable disables caller dotenv and preload loading. `elora help` lists commands.
 - `elora show <ticket>` reads the ticket; see [what `show` displays](skill/elora/SKILL.md#commands).
 - `elora serve` starts the local dashboard. Open the printed URL to move tickets (including Approve and Close) or add notes as Manuel. Agents use the [CLI with their own actor](skill/elora/SKILL.md#identify-yourself).
-- `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` runs OMP read-only on a `doing` or `review` ticket. Success saves a numbered artifact and puts or keeps the ticket in `review`. A failed attempt records why, without saving output or changing ticket state.
-- A `fix` run proposes a fix; it never applies it. `--max-cost` is OMP's stop threshold, not an exact billing ceiling for requests already in flight. See the [read-only run workflow](skill/elora/SKILL.md#run-a-ticket-read-only) for prerequisites.
+- `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` waits in the foreground on a `doing` or `review` ticket. In `registry/projects.json`, `"harness": "omp"` is optional and is the only supported harness. Elora uses `omp` from `PATH` in the registered project directory, with OMP's normal context, rules, skills, tools, and connected MCP servers.
+- Runs require macOS `sandbox-exec`: it blocks the harness and its local subprocesses from writing to the project or tickets tree. Remote services and local services already running outside the sandbox may still have side effects. A `fix` run only proposes a fix.
+- A successful run prints a numbered artifact filename and puts or keeps the ticket in `review`. A failed attempt records why without saving output or changing ticket state. See the [read-only run workflow](skill/elora/SKILL.md#run-a-ticket-read-only) for skill selection and cost limits.
 - To record a verified commit on a ticket, follow the [`elora step` workflow](skill/elora/SKILL.md#record-a-verified-step).
 
 ## Layout

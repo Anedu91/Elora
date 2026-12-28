@@ -1,19 +1,14 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 
-// This release restricts the SDK registry and pre-session extension/hook
-// discovery. Recheck both and print-mode cost gating before admitting another.
-const SUPPORTED_OMP = "omp/19.8.11";
 const SANDBOX = "/usr/bin/sandbox-exec";
-const PROFILE = String.raw`(version 1)
+const PROFILE = `(version 1)
 (allow default)
-(deny file-write* (subpath (param "PROJECT")) (subpath (param "TICKETS")))
-(deny file-read* (regex (param "STARTUP")) (regex #"/browser-relay/installs\.json$"))
-(deny process-exec (require-not (literal (param "OMP"))))`;
+(deny file-write*
+  (subpath (param "PROJECT")) (subpath (param "PROJECT_REAL"))
+  (subpath (param "TICKETS")) (subpath (param "TICKETS_REAL")))`;
 
 export async function runOmp(
-  cwd: string, tickets: string, prompt: string, options: { skill?: string; maxCost?: number },
+  project: string, tickets: string, prompt: string, options: { skill?: string; maxCost?: number },
 ): Promise<Uint8Array> {
   if (!process.execArgv.includes("--no-env-file") || !process.execArgv.includes("--config=/dev/null")) {
     throw new Error("cannot start omp safely: invoke elora or ./bin/elora.ts directly, without plain bun");
@@ -23,25 +18,14 @@ export async function runOmp(
   if (process.platform !== "darwin" || !existsSync(SANDBOX)) {
     throw new Error("cannot start omp safely: macOS sandbox-exec is unavailable");
   }
-  const omp = realpathSync(binary);
-  const project = cwd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\/$/, "");
-  // Deny launch-directory dotenv and Bun preload files at open time, not by
-  // checking what happened to be present before the child was started.
-  const startup = String.raw`^${project}/(\.env(\.[^/]*)?|bunfig\.toml)$`;
-  // The registry denial also prevents OMP's independent startup relay sync
-  // from adopting or updating a caller-selected install directory.
+  const cwd = realpathSync(project);
   const command = [SANDBOX, "-p", PROFILE,
-    "-D", `OMP=${omp}`, "-D", `PROJECT=${cwd}`, "-D", `TICKETS=${realpathSync(tickets)}`, "-D", `STARTUP=${startup}`, omp];
-  const scratch = mkdtempSync(join(tmpdir(), "elora-run-"));
+    "-D", `PROJECT=${project}`, "-D", `PROJECT_REAL=${cwd}`,
+    "-D", `TICKETS=${tickets}`, "-D", `TICKETS_REAL=${realpathSync(tickets)}`, binary];
   const abort = new AbortController();
   const cancel = () => abort.abort(new Error("omp run cancelled (SIGINT)"));
   process.on("SIGINT", cancel);
   try {
-    const version = new TextDecoder().decode(await invoke(command, scratch, ["--version"], abort.signal)).trim();
-    if (version !== SUPPORTED_OMP) {
-      throw new Error(`unsupported omp runtime (${version || "unknown version"}); read-only runs require ${SUPPORTED_OMP}`);
-    }
-
     if (options.skill !== undefined) {
       const listed = await invoke(command, cwd, ["skill", "list", "--json"], abort.signal);
       const { skills } = JSON.parse(new TextDecoder().decode(listed)) as { skills: { name: string; filePath: string }[] };
@@ -50,31 +34,14 @@ export async function runOmp(
       prompt += `\n\nSelected skill instructions:\n\n${readFileSync(skill.filePath, "utf8")}`;
     }
 
-    // OMP supplies serialized arguments to the interceptor. Match URL syntax
-    // inside destination fields, never the contents of a pattern or query.
-    const remoteDestination = String.raw`"(?:[^"\\]|\\.)*(?:[a-z][a-z0-9+.-]*:/|\bwww\.)`;
-    const localPathsOnly = { flags: "i", message: "Elora read-only runs allow only local filesystem paths." };
-    const config = join(scratch, "config.yml");
-    writeFileSync(config, JSON.stringify({
-      advisor: { enabled: false },
-      marketplace: { autoUpdate: "off" },
-      find: { enabled: "on" },
-      glob: { enabled: true },
-      grep: { enabled: true },
-      tools: { approval: { read: null, grep: null, glob: null, find: null } },
-      toolInterceptor: { enabled: true, rules: [
-        { ...localPathsOnly, tools: ["read", "grep", "glob", "find"], pattern: String.raw`(?:\{|,)"path":${remoteDestination}` },
-        { ...localPathsOnly, tools: ["glob"], pattern: String.raw`(?:\{|,)"pattern":${remoteDestination}` },
-      ] },
-    }));
-    return await invoke(command, cwd, [
-      "-p", "--allow-home", "--no-session", "--no-tools", "--tools=read,grep,glob,find", "--approval-mode=always-ask",
-      "--no-extensions", "--no-lsp", "--no-skills", "--no-rules", "--no-context-files", `--config=${config}`,
+    const result = await invoke(command, cwd, [
+      "-p", "--allow-home", "--no-session",
       ...(options.maxCost === undefined ? [] : [`--max-cost=${options.maxCost}`]),
     ], abort.signal, prompt);
+    if (!/\S/u.test(new TextDecoder().decode(result))) throw new Error("omp returned no result");
+    return result;
   } finally {
     process.off("SIGINT", cancel);
-    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
