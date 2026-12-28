@@ -35,6 +35,7 @@ export interface Project {
   client: string;
   path: string;
   check?: string;
+  harness?: string;
 }
 
 export interface Ticket {
@@ -276,23 +277,27 @@ export class Elora {
 
   async run(ref: string, kind: RunKind, opts: { skill?: string; maxCost?: number }, ctx: Context): Promise<string> {
     const id = this.resolve(ref);
-    const dir = join(this.ticketsDir, id);
-    // Comparing status alone misses a move away and back while OMP runs.
-    const lastMove = () => this.events(id).findLastIndex((event) => event.type === "move");
+    const ticketsDir = realpathSync(this.ticketsDir);
+    const dir = join(ticketsDir, id);
+    // Comparing status alone misses a move away and back during the run.
+    const lastMove = () => readEvents(dir).findLastIndex((event) => event.type === "move");
     const event = { ...ctx, type: "run" as const };
     const fail = (reason: unknown): never => {
       const message = reason instanceof Error ? reason.message : String(reason);
       this.append(dir, { ...event, ts: now(), message });
       throw new Refused(message);
     };
-    const { cwd, prompt, move } = this.locked(() => {
-      const ticket = this.load(id);
+    const { runHarness, cwd, prompt, move } = this.locked(() => {
+      const ticket = this.load(id, ticketsDir);
       if (ticket.status !== "doing" && ticket.status !== "review") {
         throw new Refused(`cannot run ${id} in ${ticket.status}; expected doing or review`);
       }
       try {
         const project = this.project(ticket.project);
-        const cwd = realpathSync(resolve(this.home, expandPath(project.path)));
+        const harness = project.harness === undefined ? "omp" : project.harness;
+        const runHarness = harness === "omp" ? runOmp : undefined;
+        if (!runHarness) throw new Refused(`unsupported harness ${JSON.stringify(harness)} for project ${project.id}; expected "omp"`);
+        const cwd = resolve(this.home, expandPath(project.path));
         const template = readFileSync(join(this.home, "kinds", `${kind}.md`), "utf8");
         const files = this.artifactFiles(dir);
         if (kind === "plan") {
@@ -306,22 +311,21 @@ export class Elora {
           artifacts: files.map(({ name }) => `### ${name}\n\n${readFileSync(join(dir, name), "utf8")}`).join("\n\n") || "(No previous artifacts.)",
         };
         const prompt = template.replace(/\{(ticket|project|request|artifacts)\}/g, (_, key: keyof typeof fields) => fields[key]);
-        return { cwd, prompt, move: lastMove() };
+        return { runHarness, cwd, prompt, move: lastMove() };
       } catch (err) {
         return fail(err);
       }
-    });
+    }, ticketsDir);
 
     let result: Uint8Array;
     try {
-      result = await runOmp(cwd, this.ticketsDir, prompt, opts);
-      if (!/\S/u.test(new TextDecoder().decode(result))) throw new Error("omp returned no result");
+      result = await runHarness(cwd, { registered: this.ticketsDir, canonical: ticketsDir }, prompt, opts);
     } catch (err) {
-      return this.locked(() => fail(err));
+      return this.locked(() => fail(err), ticketsDir);
     }
 
     return this.locked(() => {
-      const current = this.load(id);
+      const current = this.load(id, ticketsDir);
       const from = current.status;
       if ((from !== "doing" && from !== "review") || move !== lastMove()) {
         return fail(`ticket ${id} moved during the run (now ${from}); result discarded`);
@@ -335,7 +339,7 @@ export class Elora {
       this.save(dir, current);
       this.append(dir, { ...event, ts, artifact, from, to: "review" });
       return artifact;
-    });
+    }, ticketsDir);
   }
 
   request(ref: string): string {
@@ -360,12 +364,7 @@ export class Elora {
   }
 
   events(ref: string): TicketEvent[] {
-    const file = join(this.ticketsDir, this.resolve(ref), "events.jsonl");
-    if (!existsSync(file)) return [];
-    return readFileSync(file, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as TicketEvent);
+    return readEvents(join(this.ticketsDir, this.resolve(ref)));
   }
 
   private checkKind(kind: string): void {
@@ -393,8 +392,8 @@ export class Elora {
     throw new Refused(`no ticket ${ref}`);
   }
 
-  private load(id: string): Ticket {
-    return readJson<Ticket>(join(this.ticketsDir, id, "ticket.json"));
+  private load(id: string, ticketsDir = this.ticketsDir): Ticket {
+    return readJson<Ticket>(join(ticketsDir, id, "ticket.json"));
   }
 
   private save(dir: string, ticket: Ticket): void {
@@ -408,8 +407,8 @@ export class Elora {
   }
 
   /** Serialize writers across processes with an exclusive lock file; a lock older than 30s is stale. */
-  private locked<T>(fn: () => T): T {
-    const lock = join(this.ticketsDir, ".lock");
+  private locked<T>(fn: () => T, ticketsDir = this.ticketsDir): T {
+    const lock = join(ticketsDir, ".lock");
     for (let attempt = 0; ; attempt++) {
       try {
         closeSync(openSync(lock, "wx"));
@@ -483,6 +482,15 @@ async function runCheck(check: string, cwd: string, env: NodeJS.ProcessEnv) {
     start += char.length;
   }
   return { exitCode, outputTail: text.slice(start) };
+}
+
+function readEvents(dir: string): TicketEvent[] {
+  const file = join(dir, "events.jsonl");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as TicketEvent);
 }
 
 function readJson<T>(file: string): T {

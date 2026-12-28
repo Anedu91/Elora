@@ -25,9 +25,11 @@ Run every Elora CLI command with `ELORA_ACTOR=agent:<your-name>` (for example `a
 
 ## Run a ticket read-only
 
-Use `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` from any directory for tickets in `doing` or `review`. Use `fix` to propose a fix, not to apply it. If needed, pick the literal name from `omp skill list <project-directory>`.
+Use `elora run <ticket> <research|plan|fix> [--skill <name>] [--max-cost <usd>]` from any directory for tickets in `doing` or `review`. The command stays in the foreground until the run finishes. Use `fix` to propose a fix, not to apply it.
 
-Execute `elora` directly (or invoke Elora's `bin/elora.ts` by its path), without prefixing it with plain `bun`, so caller Bun config and dotenv are not loaded. Read-only runs also require macOS startup isolation and the standalone OMP release `omp/19.8.11`. OMP gets only `read`, `grep`, `glob`, and `find` for local filesystem paths; the launcher blocks project startup preloads and writes to project and ticket files.
+The project's optional `harness` in `registry/projects.json` defaults to `"omp"`; other values are refused. Elora starts the installed `omp` on `PATH` in the registered project directory. OMP discovers the project's context files, rules, skills, tools, and connected MCP servers through its normal configuration. To select a skill explicitly, use its exact name from `omp skill list <project-directory>`.
+
+Execute `elora` directly (or use the path to `bin/elora.ts`), without prefixing it with plain `bun`, so Elora does not load caller Bun config or dotenv. Runs require macOS `sandbox-exec`: OMP and its local subprocesses can read project and ticket files but cannot write to either tree. Connected MCP servers and other remote or independently running services can have side effects outside that protection.
 
 On success, use the printed artifact filename to find the result; the ticket moves to or stays in `review`. If the run fails, is cancelled with Ctrl+C, or returns no answer, read the recorded reason in `elora show`; Elora saves no artifact and leaves ticket state unchanged. `--max-cost` stops new model requests at OMP's threshold; requests already in flight may exceed it.
 
