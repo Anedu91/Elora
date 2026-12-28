@@ -300,7 +300,9 @@ describe("cli", () => {
             const overlay = config ? Bun.YAML.parse(readFileSync(config.slice(9), "utf8")) : null;
             writeFileSync(join(home, "launch.json"), JSON.stringify({ args, cwd: process.cwd(), prompt, overlay }));
             if (process.env.FAKE_HOLD_OUTPUT) {
-              await Bun.spawn(["omp", "hold-output"], { stdout: "inherit", stderr: "inherit" }).exited;
+              const helper = Bun.spawn(["omp", "hold-output"], { stdout: "inherit", stderr: "inherit" });
+              if (process.env.FAKE_ERROR) helper.unref();
+              else await helper.exited;
             }
             if (process.env.FAKE_RENDEZVOUS) {
               const response = await fetch(process.env.FAKE_RENDEZVOUS);
@@ -514,21 +516,26 @@ describe("cli", () => {
       expect(elora.events(f.id).at(-1)).toMatchObject({ type: "run", cwd: realpathSync(f.cwd) });
     });
 
-    runTest("allows local helpers but denies writes and ancestor renames by OMP and its child", () => {
+    runTest("allows local helpers but denies writes and renames of ancestors and intermediate links", () => {
       const f = fixture();
       const source = join(f.cwd, "source.txt");
       writeFileSync(source, "project source\n");
       const tickets = join(home, "tickets");
       const ticketParent = join(home, "ticket-parent");
       const data = join(ticketParent, "ticket-data");
+      const ticketLink = join(home, "ticket-link");
+      const projectLink = join(home, "project-link");
       mkdirSync(ticketParent);
       renameSync(tickets, data);
-      symlinkSync(data, tickets);
+      symlinkSync("ticket-parent/ticket-data", ticketLink);
+      symlinkSync("ticket-link", tickets);
+      renameSync(join(home, "project-path"), projectLink);
+      symlinkSync("project-link", join(home, "project-path"));
       const request = f.read("request.md");
       const history = elora.events(f.id);
       expect(f.run(["1", "plan", "--skill", "guide"], {
         FAKE_REQUEST: join(f.dir, "request.md"),
-        FAKE_ANCHORS: JSON.stringify([join(home, "project-parent"), realpathSync(ticketParent), home]),
+        FAKE_ANCHORS: JSON.stringify([join(home, "project-parent"), realpathSync(ticketParent), home, projectLink, ticketLink]),
       }))
         .toMatchObject({ code: 0, out: "plan-1.md\n", err: "" });
       expect(readFileSync(source, "utf8")).toBe("project source\n");
@@ -598,7 +605,42 @@ describe("cli", () => {
       ]);
     });
 
-    runTest("records Ctrl+C without waiting for a descendant that inherited OMP's output pipes", async () => {
+    runTest("finishes against the original ticket store if the configured path changes during a run", async () => {
+      const f = fixture();
+      const tickets = join(home, "tickets");
+      const original = join(home, "saved-tickets");
+      const alternate = join(home, "other-tickets");
+      const link = join(home, "store-link");
+      renameSync(tickets, original);
+      symlinkSync(original, link);
+      symlinkSync(link, tickets);
+      mkdirSync(alternate);
+      cpSync(join(original, f.id), join(alternate, f.id), { recursive: true });
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+        symlinkSync(alternate, `${link}.new`);
+        renameSync(`${link}.new`, link);
+        return new Response();
+      } });
+      try {
+        const child = f.start({ FAKE_RENDEZVOUS: server.url.href, FAKE_RESULT: "Original store answer\n" });
+        const [code, out, err] = await Promise.all([
+          child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+        ]);
+        expect({ code, out, err }).toEqual({ code: 0, out: "plan-1.md\n", err: "" });
+        expect(readFileSync(join(original, f.id, "plan-1.md"), "utf8")).toBe("Original store answer\n");
+        expect(JSON.parse(readFileSync(join(original, f.id, "ticket.json"), "utf8")).status).toBe("review");
+        expect(f.artifactNames()).toEqual([]);
+        expect(elora.get(f.id).status).toBe("doing");
+        expect(elora.events(f.id).map(({ type }) => type)).toEqual(["capture", "move", "move"]);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    runTest.each([
+      ["Ctrl+C", {}, /cancelled \(SIGINT\)/],
+      ["a nonzero exit", { FAKE_ERROR: "fixture failure with a surviving helper" }, /exit 7.*fixture failure with a surviving helper/],
+    ] as const)("records %s without waiting for a descendant that inherited OMP's output", async (_, env, diagnostic) => {
       const f = fixture();
       const original = f.read("ticket.json");
       const ready = Promise.withResolvers<void>();
@@ -608,26 +650,23 @@ describe("cli", () => {
         await release.promise;
         return new Response();
       } });
-      const child = f.start({ FAKE_HOLD_OUTPUT: server.url.href });
+      const child = f.start({ FAKE_HOLD_OUTPUT: server.url.href, ...env });
       const stderr = new Response(child.stderr).text();
       // Bound a hung CLI so the fixture can release the helper even if cancellation fails.
       const timeout = Promise.withResolvers<never>();
       AbortSignal.timeout(2500).addEventListener("abort",
         () => timeout.reject(new Error("run did not finish while the helper held its pipes")), { once: true });
       try {
-        await Promise.race([
-          timeout.promise, ready.promise,
-          child.exited.then(async () => { throw new Error(`run ended before cancellation: ${await stderr}`); }),
-        ]);
-        child.kill("SIGINT");
+        await Promise.race([timeout.promise, ready.promise]);
+        if (!("FAKE_ERROR" in env)) child.kill("SIGINT");
         const [code, err, out] = await Promise.race([
           timeout.promise, Promise.all([child.exited, stderr, new Response(child.stdout).text()]),
         ]);
-        expect({ code, err, out }).toMatchObject({ code: 1, err: expect.stringContaining("cancelled (SIGINT)"), out: "" });
+        expect({ code, err, out }).toMatchObject({ code: 1, err: expect.stringMatching(diagnostic), out: "" });
         expect(f.read("ticket.json")).toBe(original);
         expect(f.artifactNames()).toEqual([]);
         expect(elora.events(f.id).slice(3)).toMatchObject([
-          { type: "run", message: expect.stringContaining("cancelled (SIGINT)") },
+          { type: "run", message: expect.stringMatching(diagnostic) },
         ]);
       } finally {
         release.resolve();

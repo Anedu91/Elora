@@ -1,15 +1,41 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
 const SANDBOX = "/usr/bin/sandbox-exec";
 
+function anchorEntries(path: string, anchors: Set<string>): void {
+  let dir = "/";
+  let links = 0;
+  const pending = path.split("/").reverse();
+  while (pending.length) {
+    const part = pending.pop()!;
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      dir = dirname(dir);
+      continue;
+    }
+    const entry = join(dir, part);
+    anchors.add(entry);
+    if (!lstatSync(entry).isSymbolicLink()) {
+      dir = entry;
+      continue;
+    }
+    // Match macOS's symlink traversal limit if an entry changes during setup.
+    if (++links > 32) throw new Error(`cannot protect ${path}: too many symbolic links`);
+    const target = readlinkSync(entry);
+    if (target.startsWith("/")) dir = "/";
+    // Follow links one hop at a time, preserving ".." until after link resolution.
+    const parts = target.split("/");
+    for (let i = parts.length - 1; i >= 0; i--) pending.push(parts[i]!);
+  }
+}
+
 function sandboxCommand(binary: string, paths: string[]): string[] {
   const roots = new Set(paths);
-  const anchors = new Set<string>();
-  // Moving an ancestor would move a protected tree out of the path-based profile.
-  for (const root of roots) {
-    for (let parent = dirname(root); !anchors.has(parent); parent = dirname(parent)) anchors.add(parent);
-  }
+  const anchors = new Set(["/"]);
+  // A move or replacement of any entry in either resolution chain can change where a root points.
+  for (const root of roots) anchorEntries(root, anchors);
   const parameters: string[] = [];
   const match = (kind: "literal" | "subpath", entries: Set<string>) => Array.from(entries, (path) => {
     const name = `PATH_${parameters.length / 2}`;
@@ -24,7 +50,7 @@ function sandboxCommand(binary: string, paths: string[]): string[] {
 }
 
 export async function runOmp(
-  project: string, tickets: string, prompt: string, options: { skill?: string; maxCost?: number },
+  project: string, tickets: { registered: string; canonical: string }, prompt: string, options: { skill?: string; maxCost?: number },
 ): Promise<Uint8Array> {
   if (!process.execArgv.includes("--no-env-file") || !process.execArgv.includes("--config=/dev/null")) {
     throw new Error("cannot start omp safely: invoke elora or ./bin/elora.ts directly, without plain bun");
@@ -35,8 +61,7 @@ export async function runOmp(
     throw new Error("cannot start omp safely: macOS sandbox-exec is unavailable");
   }
   const cwd = realpathSync(project);
-  const ticketsPath = resolve(tickets);
-  const command = sandboxCommand(binary, [project, cwd, ticketsPath, realpathSync(ticketsPath)]);
+  const command = sandboxCommand(binary, [project, cwd, resolve(tickets.registered), tickets.canonical]);
   const abort = new AbortController();
   const cancel = () => abort.abort(new Error("omp run cancelled (SIGINT)"));
   process.on("SIGINT", cancel);
@@ -62,25 +87,54 @@ export async function runOmp(
 
 async function invoke(command: string[], cwd: string, args: string[], signal: AbortSignal, prompt?: string): Promise<Uint8Array> {
   signal.throwIfAborted();
-  let proc;
+  // Anonymous captures let the direct process exit determine completion, not EOF from its descendants.
+  const scratch = mkdtempSync(join(tmpdir(), "elora-omp-"));
+  const captures: number[] = [];
+  const capture = (stream: string) => {
+    const path = join(scratch, stream);
+    const fd = openSync(path, "wx+", 0o600);
+    captures.push(fd);
+    unlinkSync(path);
+    return fd;
+  };
   try {
-    proc = Bun.spawn([...command, ...args], {
-      cwd, signal, killSignal: "SIGKILL",
-      stdin: prompt === undefined ? "ignore" : Buffer.from(prompt), stdout: "pipe", stderr: "pipe",
-    });
-  } catch (err) {
-    throw new Error(`cannot start omp in ${cwd}: ${err instanceof Error ? err.message : err}`);
+    let stdout, stderr;
+    try {
+      stdout = capture("stdout");
+      stderr = capture("stderr");
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    let proc;
+    try {
+      proc = Bun.spawn([...command, ...args], {
+        cwd, signal, killSignal: "SIGKILL",
+        stdin: prompt === undefined ? "ignore" : Buffer.from(prompt), stdout, stderr,
+      });
+    } catch (err) {
+      throw new Error(`cannot start omp in ${cwd}: ${err instanceof Error ? err.message : err}`);
+    }
+    const code = await proc.exited;
+    signal.throwIfAborted();
+    if (code !== 0 || proc.signalCode !== null) {
+      const exit = proc.signalCode === null ? `exit ${code}` : `signal ${proc.signalCode}`;
+      const diagnostic = capturedBytes(stderr).toString("utf8").trim();
+      throw new Error(`omp ${args[0]} failed (${exit})${diagnostic ? `: ${diagnostic}` : ""}`);
+    }
+    return capturedBytes(stdout);
+  } finally {
+    for (const fd of captures) closeSync(fd);
   }
-  // A descendant can still hold the pipes after the direct child is killed.
-  const readPipe = (pipe: ReadableStream<Uint8Array>) =>
-    new Response(pipe.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal }));
-  const [output, stderr, code] = await Promise.all([
-    readPipe(proc.stdout).bytes(), readPipe(proc.stderr).text(), proc.exited,
-  ]).finally(() => signal.throwIfAborted());
-  if (code !== 0 || proc.signalCode !== null) {
-    const exit = proc.signalCode === null ? `exit ${code}` : `signal ${proc.signalCode}`;
-    const diagnostic = stderr.trim();
-    throw new Error(`omp ${args[0]} failed (${exit})${diagnostic ? `: ${diagnostic}` : ""}`);
+}
+
+function capturedBytes(fd: number): Buffer {
+  // Read only what was present at exit; an inherited descriptor may still be open for writing.
+  const bytes = Buffer.allocUnsafe(fstatSync(fd).size);
+  let offset = 0;
+  while (offset < bytes.length) {
+    const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
+    if (n === 0) return bytes.subarray(0, offset);
+    offset += n;
   }
-  return output;
+  return bytes;
 }
